@@ -236,17 +236,15 @@ pub struct DynShowProviderQuery(pub &'static (dyn ShowMetadataProvider + Send + 
 impl FromRequestParts<crate::AppState> for DynShowProviderQuery {
     type Rejection = crate::AppError;
 
-    fn from_request_parts(
+    async fn from_request_parts(
         parts: &mut Parts,
         state: &crate::AppState,
-    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
-        async move {
-            let Query(ProviderQuery { provider }) =
-                Query::<ProviderQuery>::from_request_parts(parts, state).await?;
-            match state.providers_stack.show_provider(provider) {
-                Some(provider) => Ok(Self(provider)),
-                None => Err(AppError::not_found("requested metadata provider not found")),
-            }
+    ) -> Result<Self, Self::Rejection> {
+        let Query(ProviderQuery { provider }) =
+            Query::<ProviderQuery>::from_request_parts(parts, state).await?;
+        match state.providers_stack.show_provider(provider) {
+            Some(provider) => Ok(Self(provider)),
+            None => Err(AppError::not_found("requested metadata provider not found")),
         }
     }
 }
@@ -256,17 +254,15 @@ pub struct DynMovieProviderQuery(pub &'static (dyn MovieMetadataProvider + Send 
 impl FromRequestParts<crate::AppState> for DynMovieProviderQuery {
     type Rejection = crate::AppError;
 
-    fn from_request_parts(
+    async fn from_request_parts(
         parts: &mut Parts,
         state: &crate::AppState,
-    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
-        async move {
-            let Query(ProviderQuery { provider }) =
-                Query::<ProviderQuery>::from_request_parts(parts, state).await?;
-            match state.providers_stack.movie_provider(provider) {
-                Some(provider) => Ok(Self(provider)),
-                None => Err(AppError::not_found("requested metadata provider not found")),
-            }
+    ) -> Result<Self, Self::Rejection> {
+        let Query(ProviderQuery { provider }) =
+            Query::<ProviderQuery>::from_request_parts(parts, state).await?;
+        match state.providers_stack.movie_provider(provider) {
+            Some(provider) => Ok(Self(provider)),
+            None => Err(AppError::not_found("requested metadata provider not found")),
         }
     }
 }
