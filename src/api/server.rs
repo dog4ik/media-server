@@ -53,6 +53,7 @@ use crate::library::media::container::VideoContainer;
 use crate::library::{ContentIdentifier, Source, TranscodePayload};
 use crate::metadata::metadata_api::fix::{MovieMetadataFix, ShowMetadataFix};
 use crate::metadata::metadata_api::movie::MovieMetadataApi;
+use crate::metadata::metadata_api::reset::ShowMetadataReset;
 use crate::metadata::metadata_api::show::ShowMetadataApi;
 use crate::metadata::{
     EpisodeMetadata, MovieMetadata, ParentMediaType, SeasonMetadata, ShowMetadata,
@@ -1590,21 +1591,38 @@ async fn fix_metadata() -> crate::Result<()> {
     unimplemented!("fixing metadata is not yet implemented");
 }
 
-/// Reset show metadata
+/// Reset show metadata by searching video filenames with the first configured show provider.
 #[utoipa::path(
     post,
     path = "/show/{id}/reset_metadata",
     params(
-        ("id", description = "Id of the show that needs to be fixed"),
+        ("id", description = "Id of the show to reset"),
     ),
     responses(
         (status = 200, description = "Successfully reset show metadata"),
         (status = 404, description = "Show is not found", body = AppError),
+        (status = 409, description = "A video changed during reset", body = AppError),
+        (status = 422, description = "A show title could not be matched or no show provider is configured", body = AppError),
     ),
     tag = "Shows",
 )]
-async fn reset_show_metadata() -> crate::Result<()> {
-    unimplemented!("Metadata reset is unimplemented");
+async fn reset_show_metadata(
+    Path(show_id): Path<i64>,
+    State(AppState {
+        db,
+        http_client,
+        providers_stack,
+        ..
+    }): State<AppState>,
+) -> crate::Result<()> {
+    let provider = providers_stack
+        .show_providers()
+        .into_iter()
+        .next()
+        .ok_or_else(|| AppError::unprocessable("No show metadata provider is configured"))?;
+    ShowMetadataReset::new(ShowMetadataApi::new(provider, db, http_client))
+        .reset(show_id)
+        .await
 }
 
 /// Reset movie metadata

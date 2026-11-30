@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "select metadata_id from shows where id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "metadata_id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "shows",
+            "name": "metadata_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "01d021e088171abf751822cf1b8b8e053eca0c43da33ad7f3ef763273e3dadd9"
+}

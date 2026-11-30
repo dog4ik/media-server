@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "select videos.id, videos.path, episodes.metadata_id, seasons.number as season, episodes.number as episode\n         from seasons\n         join episodes on episodes.season_id = seasons.id\n         join videos on videos.metadata_id = episodes.metadata_id\n         where seasons.show_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "videos",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "path",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "videos",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "name": "metadata_id",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "episodes",
+            "name": "metadata_id"
+          }
+        }
+      },
+      {
+        "name": "season",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "seasons",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "episode",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "episodes",
+            "name": "number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "6d83f90a7d53aec37f3e6265b0c6b41f277c69bff329c6a6da1d00a7b89af186"
+}

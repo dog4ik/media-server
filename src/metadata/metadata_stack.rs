@@ -126,7 +126,7 @@ impl MetadataProvidersStack {
     pub fn apply_config_order(&self) {
         let (
             config::DiscoverProvidersOrder(discover_order),
-            config::DiscoverProvidersOrder(show_order),
+            config::ShowProvidersOrder(show_order),
             config::MovieProvidersOrder(movie_order),
             config::TorrentIndexesOrder(torrent_order),
         ) = config::CONFIG.get_values();

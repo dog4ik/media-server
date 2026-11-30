@@ -31,6 +31,8 @@ pub mod query_builders;
 #[allow(dead_code)]
 pub const RFC_3339_FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
 
+pub const BEGIN_IMMEDIATE: &str = "begin immediate";
+
 /// Number of times an idempotent content insert is retried when a concurrent writer wins the race
 /// for the same content.
 pub const MAX_INSERT_RETRIES: u32 = 2;

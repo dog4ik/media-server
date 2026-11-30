@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "update videos set metadata_id = ? where id = ? and metadata_id = ? and path = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "fdf7707bff86dd67ccbd2107b049e6ac2f8e65dc076ac0a985971e14d93c1fd7"
+}

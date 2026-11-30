@@ -11,7 +11,7 @@ use torrent::{DownloadHandle, DownloadParams, Info, MagnetLink};
 
 use crate::{
     api::torrent::InfoHash,
-    db::{Db, DbActions, DbTorrentFile},
+    db::{self, Db, DbActions, DbTorrentFile},
     progress::{ProgressStatus, TaskResource, TaskTrait},
     utils,
 };
@@ -425,7 +425,7 @@ impl TorrentManager for Db {
     }
 
     async fn update_torrents(&self, updates: &[FinishedPieces]) -> anyhow::Result<()> {
-        let mut tx = self.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.begin_with(db::BEGIN_IMMEDIATE).await?;
         for update in updates {
             let torrent = tx.get_torrent_by_info_hash(&update.info_hash).await?;
             let mut bf = torrent::BitField(torrent.bitfield);

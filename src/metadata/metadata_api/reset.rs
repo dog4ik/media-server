@@ -1,27 +1,22 @@
-use std::path::PathBuf;
-
-use anyhow::Context;
-use tokio::task::JoinSet;
+use std::{collections::HashMap, path::PathBuf};
 
 use crate::{
-    Db, config,
-    db::{DbVideo, LocalContentId},
-    library::Media,
+    AppError, AppErrorKind, Db, config, db,
+    library::{Source, media::Video},
     metadata::{
-        ShowMetadata, ShowMetadataProvider,
+        ShowMetadataProvider,
         metadata_api::{
-            MetadataLookup,
-            bucket::{self, BucketItem},
-            show::ShowMetadataApi,
+            asset_saver::AssetTasks,
+            bucket::{BucketItem, BucketKey, bucket_items},
+            show::{BatchShowApi, ShowItem, ShowMetadataApi},
         },
     },
     parser::show::ShowIdentifier,
 };
 
-#[derive(Debug, Clone)]
 struct ShowVideoItem {
-    id: i64,
-    path: PathBuf,
+    source: Source,
+    metadata_id: i64,
     identifier: ShowIdentifier,
 }
 
@@ -35,57 +30,71 @@ impl BucketItem for ShowVideoItem {
     }
 }
 
-/// Procduce groups of show items grouped by title
-///
-/// These buckets can be used
-async fn bucket_show_videos(db: &Db, show_id: i64) -> sqlx::Result<Vec<Vec<ShowVideoItem>>> {
-    #[derive(Debug, sqlx::FromRow)]
-    pub struct DbShowVideo {
-        path: PathBuf,
-        id: i64,
-        season: i64,
-        episode: i64,
+impl ShowItem for ShowVideoItem {
+    fn title(&self) -> &str {
+        &self.identifier.title
     }
-    let videos = sqlx::query_as!(
-            DbShowVideo,
-            "select videos.path, videos.id, seasons.number as season, episodes.number as episode from shows
-    join seasons on seasons.show_id = shows.id
-    join episodes on episodes.season_id = seasons.id
-    join videos on videos.metadata_id = episodes.metadata_id
-        where shows.id = ?",
-              show_id
-    )
-        .fetch_all(&db.pool)
-        .await?
-        .into_iter()
-        .map(|DbShowVideo { path, id, season, episode }| {
-            let identifier = ShowIdentifier::from_path(&path)
-                .unwrap_or_else(|ident| {
-                    tracing::warn!(path = %path.display(), "Failed to create identifier from path for episode");
-                    ShowIdentifier {
-                        episode: ident.episode.unwrap_or(episode as u16),
-                        season: ident.season.unwrap_or(season as u16),
-                        title: ident.title,
-                        year: ident.year,
-                        attributes: ident.attributes
-                    }
-                });
-            ShowVideoItem {
-                id,
-                identifier,
-                path,
-            }
-        });
-    let buckets = bucket::bucket_items(videos);
-    Ok(buckets.into_values().collect())
+
+    fn season(&self) -> usize {
+        self.identifier.season.into()
+    }
+
+    fn episode(&self) -> usize {
+        self.identifier.episode.into()
+    }
+
+    fn fallback_source(&self) -> Option<Source> {
+        Some(self.source.clone())
+    }
 }
 
-#[derive(Debug)]
-pub struct ShowMetadataFix<T> {
+async fn bucket_show_videos(
+    db: &Db,
+    show_id: i64,
+) -> crate::Result<HashMap<BucketKey, Vec<ShowVideoItem>>> {
+    let rows = sqlx::query!(
+        "select videos.id, videos.path, episodes.metadata_id, seasons.number as season, episodes.number as episode
+         from seasons
+         join episodes on episodes.season_id = seasons.id
+         join videos on videos.metadata_id = episodes.metadata_id
+         where seasons.show_id = ?",
+        show_id
+    )
+    .fetch_all(&db.pool)
+    .await?;
+    if rows.is_empty() {
+        sqlx::query_scalar!("select metadata_id from shows where id = ?", show_id)
+            .fetch_one(&db.pool)
+            .await?;
+    }
+    let videos = rows.into_iter().map(|row| {
+        let path = PathBuf::from(row.path);
+        let identifier =
+            ShowIdentifier::from_path(&path).unwrap_or_else(|partial| ShowIdentifier {
+                episode: partial.episode.unwrap_or(row.episode as u16),
+                season: partial.season.unwrap_or(row.season as u16),
+                title: partial.title,
+                year: partial.year,
+                attributes: partial.attributes,
+            });
+        ShowVideoItem {
+            source: Source {
+                id: row.id,
+                video: Video::from_path_unchecked(path),
+                variants: Vec::new(),
+            },
+            metadata_id: row.metadata_id,
+            identifier,
+        }
+    });
+    Ok(bucket_items(videos))
+}
+
+pub struct ShowMetadataReset<T> {
     api: ShowMetadataApi<T>,
 }
 
-impl<T> ShowMetadataFix<T>
+impl<T> ShowMetadataReset<T>
 where
     T: ShowMetadataProvider + Clone + Send + Sync + 'static,
 {
@@ -93,22 +102,43 @@ where
         Self { api }
     }
 
-    pub async fn fix(&self, show_id: i64) -> anyhow::Result<()> {
+    pub async fn reset(&self, show_id: i64) -> crate::Result<()> {
         let buckets = bucket_show_videos(self.api.db, show_id).await?;
-        let mut set = JoinSet::new();
-        for bucket in buckets {
-            let api = self.api.clone();
-            set.spawn(async move {
-                let title = bucket[0].title();
-                api.search_show_title::<LocalContentId>(title).await
-            });
+        if buckets.is_empty() {
+            return Ok(());
         }
-        let items = set
-            .join_all()
-            .await
-            .into_iter()
-            .map(|v| v)
-            .collect::<Result<Vec<_>, _>>()?;
+        let config::scan::MaxShowConcurrency(concurrency) = config::CONFIG.get_value();
+        let resolved =
+            BatchShowApi::<_, ()>::resolve_title_buckets(&self.api, buckets, concurrency).await?;
+
+        let mut assets = AssetTasks::new(self.api.http_client.clone());
+        let mut tx = self.api.db.pool.begin_with(db::BEGIN_IMMEDIATE).await?;
+        for tree in resolved {
+            let written = self.api.flush_show_tree(&mut tx, &mut assets, tree).await?;
+            for episode in written.episodes() {
+                for video in &episode.items {
+                    let path = video.source.video.path().to_string_lossy();
+                    let updated = sqlx::query!(
+                        "update videos set metadata_id = ? where id = ? and metadata_id = ? and path = ?",
+                        episode.metadata_id,
+                        video.source.id,
+                        video.metadata_id,
+                        path,
+                    )
+                    .execute(&mut *tx)
+                    .await?;
+                    if updated.rows_affected() != 1 {
+                        return Err(AppError::new(
+                            "video changed during the reset, retry the request.",
+                            AppErrorKind::Duplicate,
+                        ));
+                    }
+                }
+            }
+        }
+        tx.commit().await?;
+        let config::scan::MaxAssetConcurrency(concurrency) = config::CONFIG.get_value();
+        assets.save(concurrency.max(1), ()).await;
         Ok(())
     }
 }

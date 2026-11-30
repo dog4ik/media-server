@@ -91,6 +91,102 @@ mod search_show {
 }
 
 #[sqlx::test]
+async fn title_buckets_merge_before_resolving_episodes(pool: SqlitePool) -> anyhow::Result<()> {
+    use super::{bucket::BucketKey, show::BatchShowApi};
+    use provider_mock::{MockProvider, ShowTreeBuilder};
+
+    let db = leak_db(pool);
+    let new_show = ShowTreeBuilder::new(12).season(1, [1, 2]);
+    let local_show = ShowTreeBuilder::new(34).season(1, [3]);
+    let saved = local_show.save(db).await?;
+    let api = ShowMetadataApi::new_test(MockProvider::new([new_show, local_show], []), db);
+    let buckets = [("show 12", 1), ("ow 12", 2), ("show 34", 3)]
+        .into_iter()
+        .map(|(title, episode)| {
+            (
+                BucketKey {
+                    title: title.into(),
+                    year: None,
+                },
+                vec![TestItem { season: 1, episode }],
+            )
+        })
+        .collect();
+    let trees = BatchShowApi::<_, ()>::resolve_title_buckets(&api, buckets, 2).await?;
+    assert_eq!(trees.len(), 2);
+    for tree in trees {
+        let episodes = &tree.seasons[0].episodes;
+        match tree.show_lookup {
+            MetadataLookup::New { metadata } => {
+                assert_eq!(metadata.metadata_id, "show_12");
+                assert_eq!(metadata.external_ids.unwrap()[0].id, "show_12");
+                assert_eq!(
+                    episodes
+                        .iter()
+                        .map(|ep| ep.items[0].episode)
+                        .collect::<Vec<_>>(),
+                    [1, 2]
+                );
+            }
+            MetadataLookup::Local(local) => {
+                assert_eq!(local.id, saved.content_id);
+                assert_eq!(episodes[0].items[0].episode, 3);
+            }
+            MetadataLookup::Missing => panic!("all bucket titles should match"),
+        }
+    }
+    Ok(())
+}
+
+#[sqlx::test]
+async fn reset_requires_all_titles_to_match_before_relinking(
+    pool: SqlitePool,
+) -> anyhow::Result<()> {
+    use super::reset::ShowMetadataReset;
+    use crate::db::DbVideo;
+    use provider_mock::{MockProvider, ShowTreeBuilder};
+
+    let db = leak_db(pool);
+    let original = ShowTreeBuilder::new(9).season(1, [1]).save(db).await?;
+    let original_episode = original.episode(1, 1).unwrap().metadata_id;
+    let target = ShowTreeBuilder::new(12).season(1, [1, 2]);
+    let saved = target.save(db).await?;
+    for path in ["Show 12 S01E01.mkv", "Unknown S01E02.mkv"] {
+        db.insert_video(DbVideo {
+            path: path.into(),
+            metadata_id: Some(original_episode),
+            ..Default::default()
+        })
+        .await?;
+    }
+    let reset = ShowMetadataReset::new(ShowMetadataApi::new_test(
+        MockProvider::new([target], []),
+        db,
+    ));
+    let video_links = || {
+        sqlx::query_scalar::<_, i64>("SELECT metadata_id FROM videos ORDER BY id")
+            .fetch_all(&db.pool)
+    };
+
+    let error = reset.reset(original.content_id).await.unwrap_err();
+    assert_eq!(error.kind, crate::AppErrorKind::Unprocessable);
+    assert_eq!(video_links().await?, [original_episode; 2]);
+
+    sqlx::query("UPDATE videos SET path = 'how 12 S01E02.mkv' WHERE path = 'Unknown S01E02.mkv'")
+        .execute(&db.pool)
+        .await?;
+    reset.reset(original.content_id).await?;
+    assert_eq!(
+        video_links().await?,
+        [
+            saved.episode(1, 1).unwrap().metadata_id,
+            saved.episode(1, 2).unwrap().metadata_id,
+        ]
+    );
+    Ok(())
+}
+
+#[sqlx::test]
 async fn reconcile_updates_in_place(pool: SqlitePool) -> anyhow::Result<()> {
     use provider_mock::{MockProvider, ShowTreeBuilder};
 

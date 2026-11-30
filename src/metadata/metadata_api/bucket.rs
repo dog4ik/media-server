@@ -23,7 +23,7 @@ where
     for item in items.into_iter() {
         buckets
             .entry(BucketKey {
-                title: normalizie_title(&item.title()),
+                title: normalizie_title(item.title()),
                 year: item.year(),
             })
             .or_default()

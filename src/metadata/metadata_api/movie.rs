@@ -4,7 +4,7 @@ use tokio::task::JoinSet;
 
 use crate::{
     config,
-    db::{Db, DbActions, DbExternalId, DbTransaction, LocalContentId},
+    db::{self, Db, DbActions, DbExternalId, DbTransaction, LocalContentId},
     library::assets::{BackdropAsset, BackdropContentType, PosterAsset, PosterContentType},
     metadata::{
         ExternalIdMetadata, FetchParams, MovieMetadata, MovieMetadataProvider,
@@ -124,7 +124,7 @@ where
                 tracing::warn!(%attempt, "External id unique constraint violated, retrying movie lookup");
             }
             let movie = self.search_movie_by_id(id).await?;
-            let mut tx = self.db.pool.begin_with("BEGIN IMMEDIATE").await?;
+            let mut tx = self.db.pool.begin_with(db::BEGIN_IMMEDIATE).await?;
             let mut assets = AssetTasks::new(self.http_client.clone());
             let outcome: sqlx::Result<LocalContentId> = match movie {
                 MetadataLookup::Local(local) => Ok(local),

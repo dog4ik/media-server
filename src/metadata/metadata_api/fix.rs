@@ -1,26 +1,19 @@
-use std::{collections::HashMap, path::PathBuf, time::Duration};
+use std::{collections::HashMap, path::PathBuf};
 
 use crate::{
     Db, config,
-    db::LocalContentId,
+    db::{self},
     ffmpeg_abi,
     metadata::{
         MovieMetadataProvider, ShowMetadataProvider,
         metadata_api::{
-            PendingInsert, ShowLookupMethod,
+            PendingInsert,
             asset_saver::AssetTasks,
             movie::MovieMetadataApi,
-            show::{
-                EpisodeInput, HasSource, LocalTree, SeasonInput, ShowMetadataApi, ShowTree,
-                WrittenEpisode,
-            },
+            show::{EpisodeInput, HasSource, SeasonInput, ShowMetadataApi, ShowTree},
         },
     },
-    parser::{
-        show::{ShowIdent, ShowIdentifier},
-        tokenizer::Tokenizer,
-    },
-    scan::MetadataLookup,
+    parser::{show::ShowIdent, tokenizer::Tokenizer},
 };
 
 use sqlx::types::Json;
@@ -134,14 +127,14 @@ where
         target_provider_id: &str,
     ) -> anyhow::Result<()> {
         let config::scan::MaxAssetConcurrency(assets_concurrency) = config::CONFIG.get_value();
-        let local_show_tree = get_local_show_tree(&self.api.db, show_id).await?;
+        let local_show_tree = get_local_show_tree(self.api.db, show_id).await?;
         let PendingInsert {
             content,
             mut tx,
             assets,
         } = self
             .api
-            .get_or_insert_show_tree(ShowLookupMethod::Id(target_provider_id), local_show_tree)
+            .get_or_insert_show_tree(target_provider_id, local_show_tree)
             .await?;
         for episode in content.episodes() {
             for video in &episode.items {
@@ -190,7 +183,7 @@ where
         .await?;
         let lookup = self.api.search_movie_by_id(target_provider_id).await?;
 
-        let mut tx = self.api.db.pool.begin_with("begin immediate").await?;
+        let mut tx = self.api.db.pool.begin_with(db::BEGIN_IMMEDIATE).await?;
         let mut assets = AssetTasks::new(self.api.http_client.clone());
         let saved = self
             .api

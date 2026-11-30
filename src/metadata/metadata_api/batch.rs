@@ -1,5 +1,5 @@
 use crate::{
-    db::{Db, DbTransaction, LocalContentId},
+    db::{self, Db, DbTransaction, LocalContentId},
     metadata::{
         MovieMetadataProvider, ShowMetadataProvider,
         metadata_api::{
@@ -77,7 +77,7 @@ where
         let movies = self.movie_batch.join_set.join_all().await;
         let shows = self.show_batch.join_set.join_all().await;
 
-        let mut tx = self.db.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.db.pool.begin_with(db::BEGIN_IMMEDIATE).await?;
         for super::movie::BatchResult {
             resolved,
             api,

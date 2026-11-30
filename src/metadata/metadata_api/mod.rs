@@ -32,15 +32,6 @@ pub enum MetadataLookup<T, L = LocalContentId> {
     Missing,
 }
 
-/// Show metadata lookup method
-#[derive(Debug, Clone, Copy)]
-pub enum ShowLookupMethod<'a> {
-    /// Use id to find the show
-    Id(&'a str),
-    /// Use title to find the show
-    Title { title: &'a str, year: Option<u16> },
-}
-
 #[derive(Debug, Clone)]
 pub struct LocalVideo {
     pub path: PathBuf,

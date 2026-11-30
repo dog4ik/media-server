@@ -36,8 +36,8 @@ use anyhow::{Context, bail};
 use tokio::task::JoinSet;
 
 use crate::{
-    config,
-    db::{Db, DbActions, DbExternalId, DbTransaction, LocalContentId},
+    AppError, config,
+    db::{self, Db, DbActions, DbExternalId, DbTransaction, LocalContentId},
     library::{
         Source,
         assets::{BackdropAsset, BackdropContentType, PosterAsset, PosterContentType},
@@ -46,10 +46,12 @@ use crate::{
         EpisodeMetadata, ExternalIdMetadata, FetchParams, SeasonMetadata, ShowMetadata,
         ShowMetadataProvider,
         metadata_api::{
-            LocalVideo, ShowLookupMethod,
+            LocalVideo,
             asset_saver::{AssetKind, AssetSaveTask, AssetTaskSource, AssetTasks},
+            bucket::BucketKey,
             fallback,
             local_scope::{LocalLookupScope, LocalMetadataIdentifier},
+            merge::try_merge_chunks,
             roles::insert_roles,
         },
     },
@@ -341,7 +343,7 @@ pub struct ShowMetadataApi<T> {
     fetch_params: FetchParams,
     use_season_episodes: bool,
     pub db: &'static Db,
-    http_client: reqwest::Client,
+    pub http_client: reqwest::Client,
 }
 
 #[cfg(test)]
@@ -440,22 +442,6 @@ where
         }
     }
 
-    async fn search_show_by_method<L>(
-        &self,
-        method: ShowLookupMethod<'_>,
-    ) -> anyhow::Result<MetadataLookup<ShowMetadata, L::Show>>
-    where
-        L: LocalLookupScope,
-    {
-        match method {
-            ShowLookupMethod::Id(id) => self.search_show_by_id::<L>(id).await,
-            ShowLookupMethod::Title { title, .. } => self
-                .search_show_title::<L>(title)
-                .await?
-                .context("no show was found"),
-        }
-    }
-
     /// Resolve the full season/episode tree for a show.
     ///
     /// `items` are grouped by season and episode; each leaf carries the items that belong to
@@ -526,13 +512,13 @@ where
         })
     }
 
-    /// Resolves the show tree for `id`/`items` and writes it to the database
+    /// Resolves the show tree for a provider show ID and writes it to the database.
     ///
     /// A racing writer can claim a node's prime `external_id` between resolve and flush, tripping
     /// the UNIQUE constraint. In sutations like this automatic retry picks up winner's local id
     pub async fn get_or_insert_show_tree<C>(
         &self,
-        id: ShowLookupMethod<'_>,
+        provider_id: &str,
         items: impl Into<ShowTree<C>>,
     ) -> anyhow::Result<PendingInsert<WrittenShow<C>>>
     where
@@ -543,11 +529,13 @@ where
             if attempt != 0 {
                 tracing::warn!(%attempt, "External id unique constraint violated, retrying show tree lookup");
             }
-            let show = self.search_show_by_method::<LocalContentId>(id).await?;
+            let show = self
+                .search_show_by_id::<LocalContentId>(provider_id)
+                .await?;
             let resolved = self
                 .fetch_show_tree::<_, LocalContentId>(show, tree.clone())
                 .await?;
-            let mut tx = self.db.pool.begin_with("BEGIN IMMEDIATE").await?;
+            let mut tx = self.db.pool.begin_with(db::BEGIN_IMMEDIATE).await?;
             let mut assets = AssetTasks::new(self.http_client.clone());
             match self.flush_show_tree(&mut tx, &mut assets, resolved).await {
                 Ok(content) => {
@@ -957,6 +945,74 @@ pub(super) struct BatchResult<T, S = (), L: LocalLookupScope = LocalContentId> {
 /// Wrapper around [ShowMetadataApi] that allows processing many shows in parallel
 pub(super) struct BatchShowApi<T, S, L: LocalLookupScope = LocalContentId> {
     pub join_set: JoinSet<anyhow::Result<BatchResult<T, S, L>>>,
+}
+
+async fn run_show_tasks<T: Send + 'static>(
+    mut tasks: impl Iterator<Item = impl Future<Output = crate::Result<T>> + Send + 'static>,
+    max_concurrency: usize,
+) -> crate::Result<Vec<T>> {
+    let mut running = JoinSet::new();
+    for task in tasks.by_ref().take(max_concurrency.max(1)) {
+        running.spawn(task);
+    }
+
+    let mut results = Vec::new();
+    while let Some(result) = running.join_next().await {
+        results.push(result.context("Show metadata task failed to join")??);
+        if let Some(task) = tasks.next() {
+            running.spawn(task);
+        }
+    }
+    Ok(results)
+}
+
+impl<T, L> BatchShowApi<T, (), L>
+where
+    T: ShowItem + Send + Sync + 'static,
+    L: LocalLookupScope + 'static,
+{
+    /// Search all bucket titles, merge matches for the same show, then fetch one tree per show.
+    pub async fn resolve_title_buckets<P>(
+        api: &ShowMetadataApi<P>,
+        buckets: HashMap<BucketKey, Vec<T>>,
+        max_concurrency: usize,
+    ) -> crate::Result<Vec<ResolvedShow<T, L>>>
+    where
+        P: ShowMetadataProvider + Clone + Send + Sync + 'static,
+    {
+        let searches = buckets.into_iter().map(|(key, items)| {
+            let api = api.clone();
+            async move {
+                if key.title.is_empty() {
+                    return Err(AppError::unprocessable(
+                        "could not identify a show title from its video paths",
+                    ));
+                }
+                let show = api
+                    .search_show_title::<L>(&key.title)
+                    .await?
+                    .ok_or_else(|| {
+                        AppError::unprocessable(format!("no show matched '{}'", key.title))
+                    })?;
+                Ok((show, items))
+            }
+        });
+        let (matches, mut groups): (Vec<_>, Vec<_>) = run_show_tasks(searches, max_concurrency)
+            .await?
+            .into_iter()
+            .unzip();
+
+        try_merge_chunks(&matches, &mut groups);
+        let trees = matches
+            .into_iter()
+            .zip(groups)
+            .filter(|(_, items)| !items.is_empty())
+            .map(|(show, items)| {
+                let api = api.clone();
+                async move { Ok(api.fetch_show_tree::<_, L>(show, items).await?) }
+            });
+        run_show_tasks(trees, max_concurrency).await
+    }
 }
 
 impl<T, S, L> BatchShowApi<T, S, L>
