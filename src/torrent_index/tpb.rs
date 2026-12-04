@@ -4,7 +4,10 @@ use reqwest::{Client, Method, Request, Url, header::HeaderMap};
 use serde::Deserialize;
 use time::OffsetDateTime;
 
-use crate::metadata::{FetchParams, provod_agent, request_client::LimitedRequestClient};
+use crate::{
+    config::{CONFIG, DirectTpbConnection},
+    metadata::{FetchParams, provod_agent, request_client::LimitedRequestClient},
+};
 
 use super::{TorrentIndex, TorrentIndexIdentifier, TorrentMetadata};
 
@@ -49,11 +52,19 @@ pub struct TpbApi {
 
 impl TpbApi {
     pub fn new(http_client: Client) -> Self {
-        let (headers, base_url) = provod_agent::client_config("tpb").unwrap_or_else(|e| {
-            tracing::warn!("Failed to initialize Provod TPB API: {e}");
+        let public_api = || {
             tracing::info!("Using public TPB API");
             (HeaderMap::new(), Url::parse("https://apibay.org").unwrap())
-        });
+        };
+        let DirectTpbConnection(direct) = CONFIG.get_value();
+        let (headers, base_url) = if direct {
+            public_api()
+        } else {
+            provod_agent::client_config("tpb").unwrap_or_else(|e| {
+                tracing::warn!("Failed to initialize Provod TPB API: {e}");
+                public_api()
+            })
+        };
         let limited_client =
             LimitedRequestClient::new(http_client, headers, 1, std::time::Duration::from_secs(1));
         Self {

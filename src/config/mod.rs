@@ -36,6 +36,7 @@ impl ConfigStore {
         store.register_value::<TvdbKey>();
         store.register_value::<ProvodKey>();
         store.register_value::<ProvodUrl>();
+        store.register_value::<DirectTpbConnection>();
         store.register_value::<OtelEndpoint>();
         store.register_value::<IntroMinDuration>();
         store.register_value::<IntroDetectionFfmpegBuild>();
@@ -66,6 +67,7 @@ impl utoipa::PartialSchema for UtoipaConfigSchema {
             .item(UtoipaConfigValue::<TmdbKey>::schema())
             .item(UtoipaConfigValue::<TvdbKey>::schema())
             .item(UtoipaConfigValue::<ProvodUrl>::schema())
+            .item(UtoipaConfigValue::<DirectTpbConnection>::schema())
             .item(UtoipaConfigValue::<OtelEndpoint>::schema())
             .item(UtoipaConfigValue::<ProvodKey>::schema())
             .item(UtoipaConfigValue::<FFmpegPath>::schema())
@@ -215,6 +217,19 @@ impl ConfigValue for ProvodKey {
 #[derive(Deserialize, Clone, Default, Serialize, Debug, utoipa::ToSchema)]
 pub struct ProvodUrl(pub Option<String>);
 impl ConfigValue for ProvodUrl {}
+
+/// Connect directly to the public The Pirate Bay API, bypassing the Provod proxy.
+#[derive(Deserialize, Clone, Copy, Serialize, Debug, utoipa::ToSchema)]
+pub struct DirectTpbConnection(pub bool);
+impl ConfigValue for DirectTpbConnection {
+    const REQUIRE_RESTART: bool = true;
+}
+
+impl Default for DirectTpbConnection {
+    fn default() -> Self {
+        Self(true)
+    }
+}
 
 /// OTLP endpoint for OpenTelemetry export (traces + metrics), e.g.
 /// `http://localhost:4317`. When unset, OpenTelemetry is disabled.
