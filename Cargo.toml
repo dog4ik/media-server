@@ -68,24 +68,24 @@ restart-after-upgrade = true
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [workspace.dependencies]
-tokio = { version = "1.53.1", features = ["full", "tracing"] }
-tokio-util = { version = "0.7.19", features = ["full"] }
-anyhow = "1.0.104"
+tokio = { version = "1.54.1", features = ["full", "tracing"] }
+tokio-util = { version = "0.7.20", features = ["full"] }
+anyhow = "1.0.105"
 axum = { version = "0.8.9", features = ["macros", "tracing", "multipart"] }
 axum-extra = { version = "0.12.6", features = ["typed-header", "cookie", "file-stream", "query"] }
 time = { version = "0.3.55", features = ["serde-human-readable"] }
 tracing = { version = "0.1.44", features = ["release_max_level_info"] }
-uuid = { version = "1.24.0", features = ["v4", "serde"] }
-reqwest = { version = "0.13.4", features = ["json", "stream"] }
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
+reqwest = { version = "0.13.5", features = ["json", "stream"] }
 serde = { version = "1.0.229", features = ["serde_derive"] }
-rand = "0.10.0"
-lru = "0.18.2"
-sysinfo = "0.39.6"
+rand = "0.10.4"
+lru = "0.19.2"
+sysinfo = "0.40.5"
 async-trait = "0.1.92"
-clap = { version = "4.6.6", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive"] }
 
 [dev-dependencies]
-test-log = "0.2.19"
+test-log = "0.2.21"
 
 [dependencies]
 # Windows dependencies
@@ -114,13 +114,13 @@ sysinfo = { workspace = true }
 async-trait = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
 base64 = "0.23.1"
-bytes = "1.12.1"
-dirs = "6.0.0"
+bytes = "1.12.2"
+dirs = "7.0.0"
 dotenvy = "0.15.7"
 log = { version = "0.4", features = ["release_max_level_info"] }
-notify = { version = "8.2.0", default-features = false, features = ["macos_kqueue"] }
-serde_json = "1.0.149"
-sqlx = { version = "0.9.0", default-features = false, features = [
+notify = { version = "9.0.0", default-features = false, features = ["macos_kqueue"] }
+serde_json = "1.0.154"
+sqlx = { version = "0.9.1", default-features = false, features = [
   "runtime-tokio",
   "macros",
   "migrate",
@@ -130,8 +130,8 @@ sqlx = { version = "0.9.0", default-features = false, features = [
   "sqlite",
 ] }
 tokio-stream = "0.1.19"
-toml = "1.0.3"
-tower-http = { version = "0.7.0", features = ["cors", "fs", "trace"] }
+toml = "1.2.3"
+tower-http = { version = "0.7.1", features = ["cors", "fs", "trace"] }
 tracing-subscriber = { version = "0.3.23", features = [
   "json",
   "serde_json",
@@ -140,17 +140,17 @@ tracing-subscriber = { version = "0.3.23", features = [
   "fmt",
   "env-filter",
 ] }
-utoipa = { version = "5.5.0", features = ["axum_extras", "time", "url", "uuid"] }
-utoipa-swagger-ui = { version = "9.0.2", features = ["axum"] }
+utoipa = { version = "6.0.0", features = ["axum_extras", "time", "url", "uuid"] }
+utoipa-swagger-ui = { version = "10.0.2", features = ["axum"] }
 serde_plain = "1.0.2"
 ffmpeg-next = { version = "9.1.0", default-features = false, features = ["format"] }
-tracing-opentelemetry = "0.33.0"
-opentelemetry = "0.32.0"
-opentelemetry_sdk = "0.32.1"
-opentelemetry-semantic-conventions = { version = "0.32.1", features = ["semconv_experimental"] }
-opentelemetry-otlp = { version = "0.32.0", features = ["metrics", "grpc-tonic"] }
-rss = "2.1.0"
-utoipa-axum = "0.2.0"
+tracing-opentelemetry = "0.34.0"
+opentelemetry = "0.33.1"
+opentelemetry_sdk = "0.33.1"
+opentelemetry-semantic-conventions = { version = "0.33.1", features = ["semconv_experimental"] }
+opentelemetry-otlp = { version = "0.33.1", features = ["metrics", "grpc-tonic"] }
+rss = "2.1.2"
+utoipa-axum = "0.3.0"
 
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 tikv-jemallocator = { version = "0.7.0", optional = true, features = [

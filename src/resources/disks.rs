@@ -11,9 +11,14 @@ pub struct Disk {
 pub fn disk_list() -> Vec<Disk> {
     use sysinfo::Disks;
 
-    let disks = Disks::new_with_refreshed_list();
+    let disks = match Disks::new_with_refreshed_list() {
+        Ok(disks) => disks,
+        Err(err) => {
+            tracing::warn!("Failed to list disks: {err}");
+            return Vec::new();
+        }
+    };
     disks
-        .list()
         .iter()
         .map(|d| Disk {
             mountpoint: d.mount_point().to_string_lossy().to_string(),

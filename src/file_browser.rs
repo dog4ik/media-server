@@ -128,18 +128,22 @@ impl Default for BrowseRootDirs {
 
 impl BrowseRootDirs {
     pub fn new() -> Self {
-        let disks = sysinfo::Disks::new_with_refreshed_list();
-        let mut disks_mount_points = Vec::with_capacity(disks.list().len());
         let root: PathBuf = Component::RootDir.as_os_str().into();
         let (config::MovieFolders(movie_dirs), config::ShowFolders(show_dirs)) =
             config::CONFIG.get_values();
 
-        for disk in disks.list() {
-            let mount_point = disk.mount_point();
-            if mount_point != root {
-                disks_mount_points.push(BrowseFile::from(mount_point.to_owned()));
+        let disks_mount_points = match sysinfo::Disks::new_with_refreshed_list() {
+            Ok(disks) => disks
+                .iter()
+                .map(|disk| disk.mount_point())
+                .filter(|&path| path != root)
+                .map(|path| BrowseFile::from(path.to_owned()))
+                .collect(),
+            Err(err) => {
+                tracing::warn!("Failed to list disks: {err}");
+                Vec::new()
             }
-        }
+        };
 
         let videos = dirs::video_dir().and_then(|d| {
             d.try_exists()

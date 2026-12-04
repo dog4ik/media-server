@@ -195,9 +195,8 @@ impl AppResources {
         let log_path = Self::log();
 
         let statics_path = Self::static_storage();
-        let (os_version, os) = System::kernel_version()
-            .zip(System::long_os_version())
-            .expect("all supported targets give us os version");
+        let os_version = System::kernel_version().expect("failed to read kernel version");
+        let os = System::long_os_version().expect("failed to read OS version");
         let app_version = std::env!("CARGO_PKG_VERSION");
 
         tracing::debug!(path = %config_path.display(), "Selected config path");
