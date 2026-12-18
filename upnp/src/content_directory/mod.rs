@@ -771,7 +771,7 @@ impl Item {
 
     /// Set the property on the item.
     /// If property can be multivalued it will append it to the value list.
-    /// If property is not allowed to be a multivalue it will
+    /// If property is not allowed to be a multivalue it will override it
     pub fn set_property<T>(&mut self, p: T)
     where
         T: ItemProperty + Into<PropertyValue> + 'static,
@@ -789,7 +789,7 @@ impl Item {
     }
 
     /// Remove the property.
-    /// If property can have multiple values all previous inserted values are removed
+    /// If property can have multiple values all previously inserted values are removed
     pub fn unset_property<T>(&mut self)
     where
         T: ItemProperty + IntoXml + 'static,

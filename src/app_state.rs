@@ -49,11 +49,7 @@ impl AppState {
     #[tracing::instrument(skip(self, id), fields(video_id = id))]
     pub async fn remove_video(&self, id: i64) -> crate::Result<()> {
         let source = self.get_source_by_id(id)?;
-        source
-            .video
-            .delete()
-            .await
-            .map_err(|_| AppError::internal_error("Failed to remove video"))?;
+        source.video.delete().await?;
         let _ = source.delete_all_resources().await;
         let mut remove_tx = self.db.begin().await?;
         remove_tx.remove_video(id).await?;
