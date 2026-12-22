@@ -53,7 +53,7 @@ use crate::library::media::container::VideoContainer;
 use crate::library::{ContentIdentifier, Source, TranscodePayload};
 use crate::metadata::metadata_api::fix::{MovieMetadataFix, ShowMetadataFix};
 use crate::metadata::metadata_api::movie::MovieMetadataApi;
-use crate::metadata::metadata_api::reset::ShowMetadataReset;
+use crate::metadata::metadata_api::reset::{MovieMetadataReset, ShowMetadataReset};
 use crate::metadata::metadata_api::show::ShowMetadataApi;
 use crate::metadata::{
     EpisodeMetadata, MovieMetadata, ParentMediaType, SeasonMetadata, ShowMetadata,
@@ -1633,30 +1633,30 @@ async fn reset_show_metadata(
         ("id", description = "Id of the movie that needs to be fixed"),
     ),
     responses(
-        (status = 200),
+        (status = 200, description = "Successfully reset movie metadata"),
+        (status = 404, description = "Movie is not found", body = AppError),
+        (status = 409, description = "A video changed during reset", body = AppError),
+        (status = 422, description = "A movie title could not be matched or no movie provider is configured", body = AppError),
     ),
     tag = "Movies",
 )]
-async fn reset_movie_metadata() -> crate::Result<()> {
-    unimplemented!("Metadata reset is unimplemented");
-}
-
-/// Reset content's metadata
-#[utoipa::path(
-    post,
-    path = "/reset_metadata/{metadata_id}",
-    params(
-        ("metadata_id", description = "Id of the content that needs to be fixed"),
-        ContentTypeQuery,
-    ),
-    responses(
-        (status = 200),
-        (status = 404, description = "Content is not found", body = AppError),
-    ),
-    tag = "Metadata",
-)]
-async fn reset_metadata() -> crate::Result<()> {
-    unimplemented!("Metadata reset is unimplemented");
+async fn reset_movie_metadata(
+    Path(movie_id): Path<i64>,
+    State(AppState {
+        db,
+        http_client,
+        providers_stack,
+        ..
+    }): State<AppState>,
+) -> crate::Result<()> {
+    let provider = providers_stack
+        .movie_providers()
+        .into_iter()
+        .next()
+        .ok_or_else(|| AppError::unprocessable("No movie metadata provider is configured"))?;
+    MovieMetadataReset::new(MovieMetadataApi::new(provider, db, http_client))
+        .reset(movie_id)
+        .await
 }
 
 /// Start transcode video job
@@ -2348,7 +2348,6 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(fix_movie_metadata))
         .routes(routes!(movie_poster))
         .routes(routes!(reset_movie_metadata))
-        .routes(routes!(reset_metadata))
         .routes(routes!(reconciliate_lib))
         .routes(routes!(search_content))
         .routes(routes!(get_trending_movies))

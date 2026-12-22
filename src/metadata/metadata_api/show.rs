@@ -32,7 +32,7 @@
 
 use std::{collections::HashMap, path::PathBuf, time::Duration};
 
-use anyhow::{Context, bail};
+use anyhow::bail;
 use tokio::task::JoinSet;
 
 use crate::{
@@ -55,6 +55,7 @@ use crate::{
             roles::insert_roles,
         },
     },
+    utils,
 };
 
 use super::{MetadataLookup, PendingInsert};
@@ -947,25 +948,6 @@ pub(super) struct BatchShowApi<T, S, L: LocalLookupScope = LocalContentId> {
     pub join_set: JoinSet<anyhow::Result<BatchResult<T, S, L>>>,
 }
 
-async fn run_show_tasks<T: Send + 'static>(
-    mut tasks: impl Iterator<Item = impl Future<Output = crate::Result<T>> + Send + 'static>,
-    max_concurrency: usize,
-) -> crate::Result<Vec<T>> {
-    let mut running = JoinSet::new();
-    for task in tasks.by_ref().take(max_concurrency.max(1)) {
-        running.spawn(task);
-    }
-
-    let mut results = Vec::new();
-    while let Some(result) = running.join_next().await {
-        results.push(result.context("Show metadata task failed to join")??);
-        if let Some(task) = tasks.next() {
-            running.spawn(task);
-        }
-    }
-    Ok(results)
-}
-
 impl<T, L> BatchShowApi<T, (), L>
 where
     T: ShowItem + Send + Sync + 'static,
@@ -997,10 +979,11 @@ where
                 Ok((show, items))
             }
         });
-        let (matches, mut groups): (Vec<_>, Vec<_>) = run_show_tasks(searches, max_concurrency)
-            .await?
-            .into_iter()
-            .unzip();
+        let (matches, mut groups): (Vec<_>, Vec<_>) =
+            utils::run_concurrent_tasks(searches, max_concurrency)
+                .await?
+                .into_iter()
+                .unzip();
 
         try_merge_chunks(&matches, &mut groups);
         let trees = matches
@@ -1011,7 +994,7 @@ where
                 let api = api.clone();
                 async move { Ok(api.fetch_show_tree::<_, L>(show, items).await?) }
             });
-        run_show_tasks(trees, max_concurrency).await
+        utils::run_concurrent_tasks(trees, max_concurrency).await
     }
 }
 

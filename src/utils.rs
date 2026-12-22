@@ -4,6 +4,9 @@ use std::{
     path::Path,
 };
 
+use anyhow::Context;
+use tokio::task::JoinSet;
+
 pub async fn clear_directory(dir: impl AsRef<Path>) -> Result<usize, io::Error> {
     use tokio::fs;
     let mut removed_files = 0;
@@ -38,3 +41,22 @@ pub fn stringify_info_hash(hash: &[u8; 20]) -> String {
 
 #[cfg(windows)]
 pub const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+pub async fn run_concurrent_tasks<T: Send + 'static>(
+    mut tasks: impl Iterator<Item = impl Future<Output = crate::Result<T>> + Send + 'static>,
+    max_concurrency: usize,
+) -> crate::Result<Vec<T>> {
+    let mut running = JoinSet::new();
+    for task in tasks.by_ref().take(max_concurrency.max(1)) {
+        running.spawn(task);
+    }
+
+    let mut results = Vec::new();
+    while let Some(result) = running.join_next().await {
+        results.push(result.context("task failed to join")??);
+        if let Some(task) = tasks.next() {
+            running.spawn(task);
+        }
+    }
+    Ok(results)
+}
