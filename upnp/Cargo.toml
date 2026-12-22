@@ -20,3 +20,4 @@ serde = { workspace = true, features = ["serde_derive"] }
 rand = { workspace = true }
 socket2 = "0.6.2"
 quick-xml = { version = "0.39.2", features = ["serde", "serialize"] }
+url = "2.5.9"

@@ -131,7 +131,7 @@ async fn main() {
         let app = server_api
             .nest("/debug", debug_api)
             .merge(SwaggerUi::new("/swagger-ui").url("/api-docs/openapi.json", openapi))
-            .merge(upnp)
+            .merge(upnp.router)
             .layer(CorsLayer::permissive())
             .layer(http_trace)
             .fallback_service(assets_service)

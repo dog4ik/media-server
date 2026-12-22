@@ -1,79 +1,26 @@
-use std::fmt::Display;
+use std::{collections::HashMap, fmt::Display, str::FromStr, sync::Arc, time::Duration};
 
 use anyhow::Context;
+use axum::{extract::FromRequest, http, response::IntoResponse};
 use reqwest::StatusCode;
+use time::OffsetDateTime;
 
-use crate::{ssdp::NotificationType, templates::UpnpAgent};
+use crate::{
+    eventing::{
+        http_messages::{subscribe::SubscribeResponse, unsubscribe::UnsubscribeMessage},
+        subscribers_store::{Subscription, SubscriptionsMemoryStorage},
+    },
+    ssdp::NotificationType,
+    state::UpnpState,
+    templates::UpnpAgent,
+};
 
-mod subscribers_store;
-
-#[derive(Debug)]
-pub struct SubscriptionMessage<'a> {
-    publisher_path: String,
-    user_agent: UpnpAgent<'a>,
-    host: String,
-    callback: String,
-    nt: NotificationType,
-    timeout: usize,
-    statevar: String,
-}
-
-impl Display for SubscriptionMessage<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "SUBSCRIBE {publisher_path} HTTP/1.1\r\n\
-HOST: {host}\r\n\
-USER-AGENT: {user_agent}\r\n\
-CALLBACK: {callback}\r\n\
-NT: {nt}\r\n
-TIMEOUT: {timeout}\r\n
-STATEVAR: {statevar}\r\n",
-            publisher_path = self.publisher_path,
-            host = self.host,
-            user_agent = self.user_agent,
-            callback = self.callback,
-            nt = self.nt,
-            timeout = self.timeout,
-            statevar = self.statevar,
-        )?;
-        write!(f, "\r\n")
-    }
-}
-
-#[derive(Debug)]
-pub struct SubscribeResponse {
-    user_agent: UpnpAgent<'static>,
-    timeout: usize,
-    accepted_statevar: String,
-    sid: uuid::Uuid,
-}
-
-impl Display for SubscribeResponse {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let now = time::OffsetDateTime::now_utc();
-        let format = time::format_description::parse_borrowed::<2>("[weekday repr:short], [day padding:zero] [month repr:short] [year] [hour]:[minute]:[second] GMT").expect("infallible");
-        let formatted_date = now.format(&format).expect("infallible");
-        write!(
-            f,
-            "HTTP/1.1 OK\r\n\
-DATE: {date}\r\n\
-SERVER: {user_agent}\r\n\
-SID: {sid}\r\n\
-CONTENT-LENGTH: 0\r\n\
-TIMEOUT: {timeout}\r\n\
-ACCEPTED-STATEVAR: {statevar}\r\n",
-            date = formatted_date,
-            user_agent = self.user_agent,
-            timeout = self.timeout,
-            statevar = self.accepted_statevar,
-            sid = self.sid,
-        )?;
-        write!(f, "\r\n")
-    }
-}
+mod http_messages;
+pub mod subscribers_store;
 
 pub struct SubscriptionError(StatusCode);
+
+const DEFAULT_SUBSCRIPTION_DURATION: Duration = Duration::from_mins(30);
 
 impl SubscriptionError {
     /// An SID header field and one of NT or CALLBACK header fields are present.
@@ -83,26 +30,97 @@ impl SubscriptionError {
     const PRECONDITION_FAILED: Self = Self(StatusCode::PRECONDITION_FAILED);
 }
 
-#[derive(Debug)]
-// Parsed once per request and consumed immediately
-#[allow(clippy::large_enum_variant)]
-pub enum EventMessage<'a> {
-    Subscribe(SubscriptionMessage<'a>),
-    Renew,
-    Unsubscribe,
-}
+pub async fn handle_event(
+    request: http::Request<axum::body::Body>,
+    state: Arc<UpnpState>,
+) -> Result<http::Response<axum::body::Body>, StatusCode> {
+    // The renewal message uses the same method as the subscription message, but the two
+    // messages use a disjoint set of header fields; renewal uses SID and subscription uses NT and CALLBACK.
+    // A message that includes SID and either of NT or CALLBACK header fields is an error.
+    match request.method().as_str() {
+        "SUBSCRIBE" if !request.headers().contains_key("sid") => {
+            tracing::debug!(headers = ?request.headers(), "Got subscribe message");
+            let request = http_messages::subscribe::SubscriptionMessage::from_request(request)
+                .map_err(|e| {
+                    tracing::warn!("Failed to parse subscription message: {e}");
+                    StatusCode::PRECONDITION_FAILED
+                })?;
+            let timeout = request.timeout.unwrap_or(DEFAULT_SUBSCRIPTION_DURATION);
+            let Some(sid) = state.subscriptions.insert_subscription(Subscription::new(
+                request.callback.clone().into_inner(),
+                timeout,
+                request.statevar.clone(),
+            )) else {
+                return Err(StatusCode::INTERNAL_SERVER_ERROR);
+            };
+            let url_list = request.callback.into_inner();
 
-impl<'a> EventMessage<'a> {
-    pub fn parse(s: &'a str) -> anyhow::Result<Self> {
-        let mut lines = s.lines();
-        let request_line = lines.next().context("request line")?;
-        let (method, _) = request_line.split_once(' ').context("split request line")?;
-        let headers = lines.filter_map(|l| l.split_once(": "));
-        match method {
-            "SUBSCRIBE" => {}
-            "UNSUBSCRIBE" => {}
-            _ => {}
+            {
+                let state = state.clone();
+                tokio::spawn(async move {
+                    /// Sleep a little so the client can get handler response with sid.
+                    /// Otherwise there is a chance client will not see the sid.
+                    ///
+                    /// That is unfortunate because there is no convenient way (yet) to run code after request is
+                    /// flushed in axum.
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    http_messages::notify::send_notify_request(
+                        &state.http_client,
+                        &url_list,
+                        sid,
+                        0,
+                        /// TODO: get the fucking state values
+                        vec![],
+                    )
+                    .await
+                });
+            }
+
+            Ok(SubscribeResponse {
+                user_agent: &state.agent,
+                timeout,
+                accepted_statevar: request.statevar,
+                sid,
+                date: OffsetDateTime::now_utc(),
+            }
+            .into_response())
         }
-        todo!();
+        "SUBSCRIBE" => {
+            if request.headers().contains_key("nt") || request.headers().contains_key("callback") {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            let resubscribe = http_messages::resubscribe::ResubscribeMessage::from_request(request)
+                .map_err(|e| {
+                    tracing::warn!("Failed to parse resubscription message: {e}");
+                    StatusCode::PRECONDITION_FAILED
+                })?;
+            let timeout = resubscribe.timeout.unwrap_or(DEFAULT_SUBSCRIPTION_DURATION);
+            match state
+                .subscriptions
+                .renew_subscription(resubscribe.sid, timeout)
+            {
+                Some(statevar) => Ok(SubscribeResponse {
+                    user_agent: &state.agent,
+                    timeout,
+                    accepted_statevar: statevar,
+                    sid: resubscribe.sid,
+                    date: OffsetDateTime::now_utc(),
+                }
+                .into_response()),
+                None => Err(StatusCode::PRECONDITION_FAILED),
+            }
+        }
+        "UNSUBSCRIBE" => {
+            let unsubscribe = http_messages::unsubscribe::UnsubscribeMessage::from_request(request)
+                .map_err(|e| {
+                    tracing::warn!("Failed to parse unsubscribe message: {e}");
+                    StatusCode::PRECONDITION_FAILED
+                })?;
+            match state.subscriptions.cancel_subscription(unsubscribe.sid) {
+                Some(_) => Ok(StatusCode::OK.into_response()),
+                None => Err(StatusCode::PRECONDITION_FAILED),
+            }
+        }
+        _ => Err(StatusCode::NOT_FOUND),
     }
 }

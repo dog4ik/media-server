@@ -16,7 +16,7 @@ use socket2::{Domain, Protocol, Type};
 use tokio::net::UdpSocket;
 use tokio_util::sync::CancellationToken;
 
-use crate::templates::UpnpAgent;
+use crate::state::UpnpState;
 
 use super::{
     device_description::{self, Udn},
@@ -70,27 +70,22 @@ async fn resolve_local_addr() -> anyhow::Result<SocketAddr> {
 pub struct SsdpListenerConfig {
     pub location_port: u16,
     pub ttl: Option<u32>,
-    pub user_agent: UpnpAgent<'static>,
-    pub uuid: uuid::Uuid,
 }
 
 #[derive(Debug)]
 pub struct SsdpListener {
     socket: Arc<UdpSocket>,
-    uuid: uuid::Uuid,
-    boot_id: usize,
-    location: String,
-    config_id: usize,
-    user_agent: UpnpAgent<'static>,
+    device_desc_location: String,
+    state: Arc<UpnpState>,
 }
 
 impl SsdpListener {
-    pub async fn bind(config: SsdpListenerConfig) -> anyhow::Result<Self> {
+    pub async fn bind(config: SsdpListenerConfig, state: Arc<UpnpState>) -> anyhow::Result<Self> {
         let socket = bind_ssdp_socket(config.ttl).context("failed to bind ssdp socket")?;
         // NOTE: maybe pass location via config?
         let local_addr = resolve_local_addr().await?;
         tracing::debug!("Resolved local ip address {local_addr}");
-        let location = format!(
+        let device_desc_location = format!(
             "http://{addr}:{port}/upnp{path}",
             addr = local_addr.ip(),
             port = config.location_port,
@@ -99,28 +94,25 @@ impl SsdpListener {
 
         Ok(Self {
             socket: Arc::new(socket),
-            boot_id: 8399389,
-            location,
-            config_id: 9999,
-            user_agent: config.user_agent,
-            uuid: config.uuid,
+            device_desc_location,
+            state,
         })
     }
 
-    #[tracing::instrument(name = "ssdp_listener", skip_all, fields(uuid = %self.uuid))]
+    #[tracing::instrument(name = "ssdp_listener", skip_all, fields(uuid = %self.state.root_device_id))]
     pub async fn listen(&mut self, cancellation_token: CancellationToken) -> anyhow::Result<()> {
         let default_announce = Announce {
             cache_control: CACHE_CONTROL,
-            location: self.location.clone(),
-            server: self.user_agent.to_string(),
+            location: self.device_desc_location.clone(),
+            server: self.state.agent.to_string(),
             notification_type: NotificationType::RootDevice,
-            usn: USN::root_device(Udn::new(self.uuid)),
-            boot_id: self.boot_id,
-            config_id: self.config_id,
+            usn: USN::root_device(Udn::new(self.state.root_device_id)),
+            boot_id: self.state.boot_id,
+            config_id: self.state.config_id(),
             search_port: None,
         };
         let mut announcer = Announcer::<MulticastAnnounce>::new(
-            self.uuid,
+            self.state.root_device_id,
             self.socket.clone(),
             SSDP_ADDR,
             default_announce,
@@ -131,6 +123,7 @@ impl SsdpListener {
         notify_interval.tick().await;
 
         let mut buf = [0; 2048];
+        let mut device_desc_reader = self.state.description.subscribe();
         loop {
             tokio::select! {
                 Ok((read, sender)) = self.socket.recv_from(&mut buf) => {
@@ -142,6 +135,13 @@ impl SsdpListener {
                 _ = cancellation_token.cancelled() => {
                     self.handle_shutdown().await?;
                     return Ok(())
+                }
+                _ = device_desc_reader.changed() => {
+                    tracing::debug!("Detected description change, restarting the listener");
+                    self.handle_shutdown().await?;
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    announcer.announce_all().await?;
+                    notify_interval.reset();
                 }
                 _ = notify_interval.tick() => {
                     announcer.announce_all().await?;
@@ -157,12 +157,12 @@ impl SsdpListener {
             BroadcastMessage::Search(msg) => {
                 let default_announce = Announce {
                     cache_control: CACHE_CONTROL,
-                    location: self.location.clone(),
-                    server: self.user_agent.to_string(),
+                    location: self.device_desc_location.clone(),
+                    server: self.state.root_device_id.to_string(),
                     notification_type: NotificationType::RootDevice,
-                    usn: USN::root_device(Udn::new(self.uuid)),
-                    boot_id: self.boot_id,
-                    config_id: self.config_id,
+                    usn: USN::root_device(Udn::new(self.state.root_device_id)),
+                    boot_id: self.state.boot_id,
+                    config_id: self.state.config_id(),
                     search_port: None,
                 };
                 let socket = self.socket.clone();
@@ -172,10 +172,14 @@ impl SsdpListener {
                     mx = ?msg.mx,
                     st = %msg.st,
                     addr = %sender,
-                    "Search message"
+                    "Incoming search message"
                 );
-                let mut announcer =
-                    Announcer::<UnicastAnnounce>::new(self.uuid, socket, sender, default_announce);
+                let mut announcer = Announcer::<UnicastAnnounce>::new(
+                    self.state.root_device_id,
+                    socket,
+                    sender,
+                    default_announce,
+                );
                 tokio::spawn(async move {
                     if let Some(mx) = msg.mx {
                         let sleep_range = 1..(mx.saturating_sub(1) as u64).clamp(1, 5) * 1000;
@@ -192,6 +196,7 @@ impl SsdpListener {
                             announcer.root_announce().await?;
                         }
                         NotificationType::Uuid(_) => {}
+                        NotificationType::Event => {}
                         NotificationType::Urn(ref urn) => match urn.urn_type {
                             urn::UrnType::Device(urn::DeviceType::MediaServer) => {
                                 announcer.urn_announce(urn.clone()).await?;
@@ -221,8 +226,12 @@ impl SsdpListener {
         Ok(())
     }
 
-    async fn handle_shutdown(&self) -> anyhow::Result<()> {
-        let self_byebye_message = NotifyByeByeMessage::media_server(self.boot_id, self.uuid);
+    pub async fn handle_shutdown(&self) -> anyhow::Result<()> {
+        let self_byebye_message = NotifyByeByeMessage::new(
+            self.state.boot_id,
+            self.state.config_id(),
+            self.state.root_device_id,
+        );
         tracing::info!("Sending bye bye message");
         self.socket
             .send_to(self_byebye_message.to_string().as_bytes(), SSDP_ADDR)
@@ -232,11 +241,11 @@ impl SsdpListener {
 }
 
 #[derive(Debug)]
-struct Announcer<T: AnnounceHandler> {
+pub(crate) struct Announcer<T: AnnounceHandler> {
     p: std::marker::PhantomData<T>,
     server_uuid: uuid::Uuid,
     socket: Arc<UdpSocket>,
-    sender: SocketAddr,
+    receiver: SocketAddr,
     default_announce: Announce,
     buf: Cursor<Vec<u8>>,
 }
@@ -245,14 +254,14 @@ impl<T: AnnounceHandler> Announcer<T> {
     pub fn new(
         uuid: uuid::Uuid,
         socket: Arc<UdpSocket>,
-        sender: SocketAddr,
+        receiver: SocketAddr,
         announce: Announce,
     ) -> Self {
         Self {
             p: std::marker::PhantomData,
             server_uuid: uuid,
             socket,
-            sender,
+            receiver,
             default_announce: announce,
             buf: Default::default(),
         }
@@ -262,7 +271,7 @@ impl<T: AnnounceHandler> Announcer<T> {
         T::handle_announce(&self.default_announce, &mut self.buf)?;
         let pos = self.buf.position() as usize;
         self.socket
-            .send_to(&self.buf.get_ref()[..pos], self.sender)
+            .send_to(&self.buf.get_ref()[..pos], self.receiver)
             .await?;
         self.buf.set_position(0);
         Ok(())
@@ -273,7 +282,7 @@ impl<T: AnnounceHandler> Announcer<T> {
         self.default_announce.notification_type = NotificationType::Urn(urn.clone());
         self.default_announce.usn = USN::urn(udn, urn);
         self.send_announce().await?;
-        tracing::debug!("Finished announcing urn to {}", self.sender);
+        tracing::debug!("Finished announcing urn to {}", self.receiver);
         Ok(())
     }
 
@@ -316,7 +325,7 @@ impl<T: AnnounceHandler> Announcer<T> {
         self.default_announce.notification_type = NotificationType::Urn(urn.clone());
         self.default_announce.usn = USN::urn(udn, urn);
         self.send_announce().await?;
-        tracing::debug!("Finished announcing everything to: {}", self.sender);
+        tracing::debug!("Finished announcing everything to: {}", self.receiver);
         Ok(())
     }
 }
@@ -648,8 +657,8 @@ pub struct Announce {
     pub server: String,
     pub notification_type: NotificationType,
     pub usn: USN,
-    pub boot_id: usize,
-    pub config_id: usize,
+    pub boot_id: u32,
+    pub config_id: u32,
     pub search_port: Option<usize>,
 }
 
@@ -662,6 +671,8 @@ pub enum NotificationType {
     /// The UUID represents a unique identifier for a device or service.
     Uuid(uuid::Uuid),
     Urn(urn::URN),
+    /// `upnp:event` notification
+    Event,
 }
 
 impl FromStr for NotificationType {
@@ -670,6 +681,7 @@ impl FromStr for NotificationType {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Ok(match s {
             "ssdp:all" => Self::All,
+            "upnp:event" => Self::Event,
             "upnp:rootdevice" => Self::RootDevice,
             rest if rest.starts_with("urn:") => Self::Urn(urn::URN::from_str(rest)?),
             rest if rest.starts_with("uuid:") => Self::Uuid(
@@ -686,6 +698,7 @@ impl Display for NotificationType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             NotificationType::All => write!(f, "ssdp:all"),
+            NotificationType::Event => write!(f, "upnp:event"),
             NotificationType::RootDevice => write!(f, "upnp:rootdevice"),
             NotificationType::Uuid(id) => write!(f, "uuid:{id}"),
             NotificationType::Urn(urn) => write!(f, "{urn}"),
@@ -738,19 +751,19 @@ pub struct NotifyByeByeMessage {
     pub nt: NotificationType,
     /// Notification subtype. Specifies type of notification.
     pub nts: NotificationSubType,
-    pub boot_id: usize,
-    pub config_id: usize,
+    pub boot_id: u32,
+    pub config_id: u32,
 }
 
 impl NotifyByeByeMessage {
-    fn media_server(boot_id: usize, uuid: uuid::Uuid) -> Self {
+    fn new(boot_id: u32, config_id: u32, uuid: uuid::Uuid) -> Self {
         NotifyByeByeMessage {
             host: SSDP_ADDR,
             usn: USN::device_uuid(Udn::new(uuid)),
             nt: NotificationType::RootDevice,
             nts: NotificationSubType::ByeBye,
             boot_id,
-            config_id: 0,
+            config_id,
         }
     }
 }
@@ -787,9 +800,9 @@ pub struct NotifyUpdateMessage<'a> {
     pub nt: NotificationType,
     /// Notification subtype. Specifies type of notification.
     pub nts: NotificationSubType,
-    pub boot_id: usize,
-    pub config_id: usize,
-    pub next_boot_id: usize,
+    pub boot_id: u32,
+    pub config_id: u32,
+    pub next_boot_id: u32,
     pub search_port: Option<u16>,
 }
 
@@ -837,8 +850,8 @@ pub struct NotifyAliveMessage<'a> {
     pub cache_control: usize,
     /// Information about the software used by the origin server to handle the request
     pub server: &'a str,
-    pub boot_id: usize,
-    pub config_id: usize,
+    pub boot_id: u32,
+    pub config_id: u32,
     pub search_port: Option<u16>,
 }
 

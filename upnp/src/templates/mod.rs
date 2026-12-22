@@ -7,7 +7,7 @@ use crate::{FromXml, IntoXml, XmlReaderExt};
 
 pub mod service_description;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Hash)]
 pub struct SpecVersion {
     pub major: usize,
     pub minor: usize,
@@ -70,36 +70,20 @@ impl Display for SpecVersion {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct UpnpAgent<'a> {
-    pub os: &'a str,
-    pub os_version: &'a str,
+#[derive(Debug, Clone)]
+pub struct UpnpAgent {
+    pub os: String,
+    pub os_version: String,
     pub upnp_version: SpecVersion,
-    pub product: &'a str,
-    pub product_version: &'a str,
+    pub product: String,
+    pub product_version: String,
 }
 
-impl<'a> UpnpAgent<'a> {
-    pub fn new(
-        (os, os_version): (&'a str, &'a str),
-        spec: SpecVersion,
-        (product, product_version): (&'a str, &'a str),
-    ) -> Self {
-        Self {
-            os,
-            os_version,
-            upnp_version: spec,
-            product,
-            product_version,
-        }
-    }
-}
+impl FromStr for UpnpAgent {
+    type Err = anyhow::Error;
 
-impl<'a> TryFrom<&'a str> for UpnpAgent<'a> {
-    type Error = anyhow::Error;
-
-    fn try_from(value: &'a str) -> Result<Self, Self::Error> {
-        let mut split = value.split_ascii_whitespace();
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let mut split = s.split_ascii_whitespace();
         let os_part = split.next().context("os part")?;
         let upnp_version = split.next().context("upnp version")?;
         let product_part = split.next().context("product part")?;
@@ -108,16 +92,16 @@ impl<'a> TryFrom<&'a str> for UpnpAgent<'a> {
         anyhow::ensure!(upnp == "UPnP");
         let (product, product_version) = product_part.split_once('/').context("split product")?;
         Ok(Self {
-            os,
-            os_version,
+            os: os.to_string(),
+            os_version: os_version.to_string(),
             upnp_version: upnp_version.parse()?,
-            product,
-            product_version,
+            product: product.to_string(),
+            product_version: product_version.to_string(),
         })
     }
 }
 
-impl Display for UpnpAgent<'_> {
+impl Display for UpnpAgent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,

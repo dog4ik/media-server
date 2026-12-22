@@ -46,6 +46,7 @@ impl ConfigStore {
         store.register_value::<DiscoverProvidersOrder>();
         store.register_value::<TorrentIndexesOrder>();
         store.register_value::<UpnpEnabled>();
+        store.register_value::<UpnpFriendlyName>();
         store.register_value::<UpnpTtl>();
         store.register_value::<MetadataLanguage>();
         store.register_value::<scan::MaxMovieConcurrency>();
@@ -77,6 +78,7 @@ impl utoipa::PartialSchema for UtoipaConfigSchema {
             .item(UtoipaConfigValue::<IntroDetectionFfmpegBuild>::schema())
             .item(UtoipaConfigValue::<WebUiPath>::schema())
             .item(UtoipaConfigValue::<UpnpEnabled>::schema())
+            .item(UtoipaConfigValue::<UpnpFriendlyName>::schema())
             .item(UtoipaConfigValue::<UpnpTtl>::schema())
             .item(UtoipaConfigValue::<scan::MaxMovieConcurrency>::schema())
             .item(UtoipaConfigValue::<scan::MaxShowConcurrency>::schema())
@@ -335,6 +337,18 @@ impl Default for WebUiPath {
 #[derive(Deserialize, Serialize, Clone, Eq, PartialEq, Debug, utoipa::ToSchema, Default)]
 pub struct UpnpEnabled(pub bool);
 impl ConfigValue for UpnpEnabled {}
+
+/// Name of the media server during UPnP discovery
+#[derive(Deserialize, Serialize, Clone, Debug, utoipa::ToSchema)]
+pub struct UpnpFriendlyName(pub String);
+impl ConfigValue for UpnpFriendlyName {
+    const REQUIRE_RESTART: bool = true;
+}
+impl Default for UpnpFriendlyName {
+    fn default() -> Self {
+        Self("Media server".into())
+    }
+}
 
 /// Amount of ip routing "hops" for SSDP packet.
 #[derive(Deserialize, Serialize, Clone, Debug, Eq, PartialEq, utoipa::ToSchema)]

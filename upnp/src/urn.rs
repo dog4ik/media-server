@@ -3,7 +3,7 @@ use std::{fmt::Display, str::FromStr};
 use anyhow::Context;
 use serde::Serialize;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Hash)]
 pub enum DeviceType {
     MediaServer,
     MediaRenderer,
@@ -36,7 +36,7 @@ impl Display for DeviceType {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Hash)]
 pub enum ServiceType {
     ContentDirectory,
     AVTransport,
@@ -76,13 +76,13 @@ impl From<&str> for ServiceType {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Hash)]
 pub enum UrnType {
     Device(DeviceType),
     Service(ServiceType),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Hash)]
 /// Uniform Resource Name. Provides a unique and persistent identifier for a resource.
 pub struct URN {
     pub version: u8,

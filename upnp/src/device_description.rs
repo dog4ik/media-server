@@ -1,16 +1,21 @@
-use std::{borrow::Cow, fmt::Display, str::FromStr};
+use std::{
+    borrow::Cow,
+    fmt::Display,
+    hash::{Hash, Hasher},
+    str::FromStr,
+};
 
 use anyhow::Context;
 use quick_xml::events::{BytesDecl, BytesStart, BytesText, Event};
 use serde::{Deserialize, Serialize};
 
-use crate::{FromXml, IntoXml, XmlReaderExt};
+use crate::{FromXml, IntoXml, XmlReaderExt, config::DeviceConfig, urn::URN};
 
 use super::templates::SpecVersion;
 
-#[derive(Debug)]
+#[derive(Debug, Hash)]
 pub struct DeviceDescription<'a> {
-    pub config_id: Option<String>,
+    pub config_id: u32,
     pub spec_version: SpecVersion,
     pub device: Device<'a>,
 }
@@ -26,7 +31,7 @@ impl DeviceDescription<'_> {
                 ("xmlns:dlna", "urn:schemas-dlna-org:device-1-0"),
             ]
             .into_iter()
-            .chain(self.config_id.as_ref().map(|id| ("configId", id.as_str()))),
+            .chain(Some(&self.config_id.to_string()).map(|id| ("configId", id.as_str()))),
         );
         let root_end = root.to_end().into_owned();
         w.write_event(Event::Start(root))?;
@@ -35,6 +40,12 @@ impl DeviceDescription<'_> {
 
         w.write_event(Event::End(root_end))?;
         Ok(String::from_utf8(w.into_inner())?)
+    }
+
+    pub fn calculate_hash(&self) -> u32 {
+        let mut s = std::hash::DefaultHasher::new();
+        self.hash(&mut s);
+        s.finish() as u32
     }
 }
 
@@ -50,8 +61,9 @@ impl<'a> FromXml<'a> for DeviceDescription<'a> {
                 (attr.key.local_name().as_ref() == b"configId")
                     .then(|| attr.unescape_value().map(|v| v.to_string()))
             })
-            .transpose()
-            .context("unescape config id")?;
+            .context("find config id")?
+            .context("unescape config id")?
+            .parse()?;
 
         let root = root.to_owned();
 
@@ -71,56 +83,51 @@ impl<'a> FromXml<'a> for DeviceDescription<'a> {
     }
 }
 
-impl<'a> DeviceDescription<'a> {
-    pub fn new(friendly_name: impl Into<Cow<'a, str>>, uuid: uuid::Uuid) -> Self {
-        Self {
-            config_id: Some("9999".to_string()),
+impl DeviceDescription<'static> {
+    pub fn new(
+        DeviceConfig {
+            urn,
+            friendly_name,
+            manufacturer,
+            manufacturer_url,
+            model_description,
+            model_name,
+            model_number,
+            model_url,
+            serial_number,
+            icon_list,
+            presentation_url,
+            uuid,
+        }: DeviceConfig,
+    ) -> DeviceDescription<'static> {
+        let mut this = Self {
+            config_id: 0,
             spec_version: SpecVersion::upnp_v1_1(),
             device: Device {
-                device_type: "urn:schemas-upnp-org:device:MediaServer:1".into(),
+                device_type: urn,
                 friendly_name: friendly_name.into(),
-                manufacturer: "media-server".into(),
-                serial_number: None,
-                manufacturer_url: Some("https://github.com/dog4ik".into()),
-                model_description: Some("The media server".into()),
-                model_name: "Media server".into(),
-                model_number: Some("1.0".into()),
-                model_url: Some("https://github.com/dog4ik/media-server".into()),
+                manufacturer: manufacturer.into(),
+                serial_number: serial_number.map(Into::into),
+                manufacturer_url: manufacturer_url.map(Into::into),
+                model_description: model_description.map(Into::into),
+                model_name: model_name.into(),
+                model_number: model_number.map(Into::into),
+                model_url: model_url.map(Into::into),
                 udn: Udn::new(uuid),
-                icon_list: vec![
-                    Icon {
-                        mimetype: "image/webp".into(),
-                        width: 32,
-                        height: 32,
-                        depth: 25,
-                        url: "/logo.webp".into(),
-                    },
-                    Icon {
-                        mimetype: "image/png".into(),
-                        width: 32,
-                        height: 32,
-                        depth: 25,
-                        url: "/logo.png".into(),
-                    },
-                    Icon {
-                        mimetype: "image/jpeg".into(),
-                        width: 32,
-                        height: 32,
-                        depth: 25,
-                        url: "/logo.jpeg".into(),
-                    },
-                ],
+                icon_list,
                 service_list: vec![Service::content_directory(), Service::connection_manager()],
                 device_list: vec![],
-                presentation_url: None,
+                presentation_url: presentation_url.map(Into::into),
             },
-        }
+        };
+        this.config_id = this.calculate_hash();
+        this
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Hash)]
 pub struct Device<'a> {
-    pub device_type: Cow<'a, str>,
+    pub device_type: URN,
     pub friendly_name: Cow<'a, str>,
     /// Manufacturer name. Should be < 64 characters.
     pub manufacturer: Cow<'a, str>,
@@ -152,7 +159,7 @@ impl IntoXml for Device<'_> {
         let device_end = device.to_end().into_owned();
         w.write_event(Event::Start(device))?;
         w.create_element("deviceType")
-            .write_text_content(BytesText::new(&self.device_type))?;
+            .write_text_content(BytesText::new(&self.device_type.to_string()))?;
         w.create_element("friendlyName")
             .write_text_content(BytesText::new(&self.friendly_name))?;
         w.create_element("manufacturer")
@@ -353,7 +360,7 @@ impl<'a> FromXml<'a> for Device<'a> {
             }
         }
 
-        let device_type = device_type.context("device type")?;
+        let device_type = device_type.context("device type")?.parse()?;
         let friendly_name = friendly_name.context("friendly name")?;
         let manufacturer = manufacturer.context("manufacturer name")?;
         let model_name = model_name.context("model name")?;
@@ -383,15 +390,12 @@ impl<'a> FromXml<'a> for Device<'a> {
 /// Universally-unique identifier for the device, whether root or
 /// embedded. shall be the same over time for a specific device instance (i.e., shall survive
 /// reboots).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Hash)]
 pub struct Udn(String);
 
 impl Udn {
     pub fn new(uuid: uuid::Uuid) -> Self {
         Self(format!("uuid:{uuid}"))
-    }
-    pub fn len(&self) -> usize {
-        self.0.len()
     }
 }
 
@@ -414,7 +418,7 @@ impl FromStr for Udn {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Hash)]
 pub struct Icon<'a> {
     pub mimetype: Cow<'a, str>,
     pub width: usize,
@@ -494,7 +498,7 @@ impl<'a> FromXml<'a> for Icon<'a> {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, Hash)]
 pub struct Service<'a> {
     #[serde(rename = "serviceType")]
     pub service_type: Cow<'a, str>,

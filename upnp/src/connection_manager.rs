@@ -1,4 +1,6 @@
+use axum::response::IntoResponse;
 use quick_xml::events::{BytesText, Event};
+use reqwest::StatusCode;
 
 use crate::{
     IntoXml,

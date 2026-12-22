@@ -1,4 +1,5 @@
 #![doc = include_str!("../README.md")]
+
 pub mod action;
 /// [AVTransport:3](https://www.upnp.org/specs/av/UPnP-av-AVTransport-v3-Service-20101231.pdf) service implementation
 ///
@@ -11,6 +12,8 @@ pub mod action;
 /// procedures, and the ContentDirectory service, which offers meta-information about the resource stored on
 /// the media. AVTransport also offers an action to retrieve any metadata embedded in the resource itself.
 pub mod av_transport;
+/// Upnp root device configuration
+pub mod config;
 /// [ConnectionManager:3](https://www.upnp.org/specs/av/UPnP-av-ConnectionManager-v3-Service-20101231.pdf) service implementation
 ///
 /// This service-type enables modeling of streaming capabilities of A/V devices, and binding of those
@@ -61,7 +64,7 @@ pub mod connection_manager;
 /// multiple types of content (for example, MP3, MPEG2, JPEG, etc.), a single instance of the
 /// ContentDirectory service can be used to enumerate all objects, regardless of their type.
 pub mod content_directory;
-mod device_description;
+pub mod device_description;
 #[allow(unused)]
 mod eventing;
 /// This service-type enables a UPnP control point to configure and control IP connections on the WAN
@@ -77,6 +80,7 @@ pub mod service_client;
 mod service_variables;
 /// Simple Service Discovery Protocol ([SSDP](https://en.wikipedia.org/wiki/Simple_Service_Discovery_Protocol)) implementation
 pub mod ssdp;
+pub mod state;
 pub mod templates;
 pub mod urn;
 
