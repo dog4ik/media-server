@@ -1602,7 +1602,7 @@ async fn fix_metadata() -> crate::Result<()> {
         (status = 200, description = "Successfully reset show metadata"),
         (status = 404, description = "Show is not found", body = AppError),
         (status = 409, description = "A video changed during reset", body = AppError),
-        (status = 422, description = "A show title could not be matched or no show provider is configured", body = AppError),
+        (status = 422, description = "A show title could not be identified from its video paths or no show provider is configured", body = AppError),
     ),
     tag = "Shows",
 )]
@@ -1636,7 +1636,7 @@ async fn reset_show_metadata(
         (status = 200, description = "Successfully reset movie metadata"),
         (status = 404, description = "Movie is not found", body = AppError),
         (status = 409, description = "A video changed during reset", body = AppError),
-        (status = 422, description = "A movie title could not be matched or no movie provider is configured", body = AppError),
+        (status = 422, description = "A movie title could not be identified from its video paths or no movie provider is configured", body = AppError),
     ),
     tag = "Movies",
 )]

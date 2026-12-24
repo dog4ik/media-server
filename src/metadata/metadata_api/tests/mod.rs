@@ -139,9 +139,7 @@ async fn title_buckets_merge_before_resolving_episodes(pool: SqlitePool) -> anyh
 }
 
 #[sqlx::test]
-async fn reset_requires_all_titles_to_match_before_relinking(
-    pool: SqlitePool,
-) -> anyhow::Result<()> {
+async fn reset_uses_fallback_for_an_unmatched_title(pool: SqlitePool) -> anyhow::Result<()> {
     use super::reset::ShowMetadataReset;
     use crate::db::DbVideo;
     use provider_mock::{MockProvider, ShowTreeBuilder};
@@ -149,9 +147,9 @@ async fn reset_requires_all_titles_to_match_before_relinking(
     let db = leak_db(pool);
     let original = ShowTreeBuilder::new(9).season(1, [1]).save(db).await?;
     let original_episode = original.episode(1, 1).unwrap().metadata_id;
-    let target = ShowTreeBuilder::new(12).season(1, [1, 2]);
+    let target = ShowTreeBuilder::new(12).season(1, [1]);
     let saved = target.save(db).await?;
-    for path in ["Show 12 S01E01.mkv", "Unknown S01E02.mkv"] {
+    for path in ["Show 12 S01E01.mkv", "S01E02.mkv"] {
         db.insert_video(DbVideo {
             path: path.into(),
             metadata_id: Some(original_episode),
@@ -164,25 +162,123 @@ async fn reset_requires_all_titles_to_match_before_relinking(
         db,
     ));
     let video_links = || {
-        sqlx::query_scalar::<_, i64>("SELECT metadata_id FROM videos ORDER BY id")
+        sqlx::query_scalar::<_, i64>("SELECT metadata_id FROM videos ORDER BY path")
             .fetch_all(&db.pool)
+    };
+    let tree_counts = || {
+        sqlx::query_as::<_, (i64, i64, i64)>(
+            "SELECT (SELECT count(*) FROM shows), (SELECT count(*) FROM seasons),
+                    (SELECT count(*) FROM episodes)",
+        )
+        .fetch_one(&db.pool)
     };
 
     let error = reset.reset(original.content_id).await.unwrap_err();
     assert_eq!(error.kind, crate::AppErrorKind::Unprocessable);
     assert_eq!(video_links().await?, [original_episode; 2]);
+    assert_eq!(tree_counts().await?, (2, 2, 2));
 
-    sqlx::query("UPDATE videos SET path = 'how 12 S01E02.mkv' WHERE path = 'Unknown S01E02.mkv'")
+    sqlx::query("UPDATE videos SET path = 'Unknown S01E02.mkv' WHERE path = 'S01E02.mkv'")
         .execute(&db.pool)
         .await?;
     reset.reset(original.content_id).await?;
-    assert_eq!(
-        video_links().await?,
-        [
-            saved.episode(1, 1).unwrap().metadata_id,
-            saved.episode(1, 2).unwrap().metadata_id,
-        ]
+    let fallback = sqlx::query_as::<_, (i64, String, i64, String, i64, String)>(
+        "select episodes.metadata_id, show_meta.title, seasons.number, season_meta.title,
+                episodes.number, episode_meta.title
+         from videos
+         join episodes on episodes.metadata_id = videos.metadata_id
+         join seasons on seasons.id = episodes.season_id
+         join shows on shows.id = seasons.show_id
+         join metadata as show_meta on show_meta.id = shows.metadata_id
+         join metadata as season_meta on season_meta.id = seasons.metadata_id
+         join metadata as episode_meta on episode_meta.id = episodes.metadata_id
+         where videos.path = 'Unknown S01E02.mkv'",
+    )
+    .fetch_one(&db.pool)
+    .await?;
+    let (fallback_episode, show_title, season_number, season_title, episode_number, episode_title) =
+        fallback;
+    assert_eq!(show_title, "Unknown");
+    assert_eq!((season_number, season_title.as_str()), (1, "Season 1"));
+    assert_eq!((episode_number, episode_title.as_str()), (2, "Episode 2"));
+    let expected_links = [saved.episode(1, 1).unwrap().metadata_id, fallback_episode];
+    assert_eq!(video_links().await?, expected_links);
+    assert_eq!(tree_counts().await?, (3, 3, 3));
+
+    reset.reset(original.content_id).await?;
+    assert_eq!(video_links().await?, expected_links);
+    assert_eq!(tree_counts().await?, (3, 3, 3));
+    Ok(())
+}
+
+#[sqlx::test]
+async fn movie_reset_uses_fallback_for_unmatched_titles(pool: SqlitePool) -> anyhow::Result<()> {
+    use super::{movie::MovieMetadataApi, reset::MovieMetadataReset};
+    use crate::db::DbVideo;
+    use provider_mock::{MockProvider, MovieKey};
+
+    let db = leak_db(pool);
+    let api = MovieMetadataApi::new_test(
+        MockProvider::new([], [MovieKey::new(9), MovieKey::new(12)]),
+        db,
     );
+    let original = api.get_or_insert_movie("movie9").await?;
+    let original_id = original.content;
+    original.commit(1).await?;
+    let target = api.get_or_insert_movie("movie12").await?;
+    let target_id = target.content;
+    target.commit(1).await?;
+    for path in ["2024.mkv", "Movie 12.mkv", "Second Local Movie 2024.mkv"] {
+        db.insert_video(DbVideo {
+            path: path.into(),
+            metadata_id: Some(original_id.metadata_id),
+            ..Default::default()
+        })
+        .await?;
+    }
+
+    let reset = MovieMetadataReset::new(api);
+    let video_links = || {
+        sqlx::query_as::<_, (i64, String, Option<String>)>(
+            "select movies.metadata_id, metadata.title, external_ids.external_id
+             from videos
+             join movies on movies.metadata_id = videos.metadata_id
+             join metadata on metadata.id = movies.metadata_id
+             left join external_ids on external_ids.metadata_id = metadata.id
+             order by videos.path",
+        )
+        .fetch_all(&db.pool)
+    };
+    let movie_count =
+        || sqlx::query_scalar::<_, i64>("select count(*) from movies").fetch_one(&db.pool);
+
+    let original_links = video_links().await?;
+    let error = reset.reset(original_id.id).await.unwrap_err();
+    assert_eq!(error.kind, crate::AppErrorKind::Unprocessable);
+    assert_eq!(video_links().await?, original_links);
+    assert_eq!(movie_count().await?, 2);
+
+    sqlx::query("update videos set path = 'A Local Story 2024.mkv' where path = '2024.mkv'")
+        .execute(&db.pool)
+        .await?;
+    reset.reset(original_id.id).await?;
+    let links = video_links().await?;
+    assert_eq!(links.len(), 3);
+    assert_eq!(
+        (links[0].1.as_str(), links[0].2.as_deref()),
+        ("A Local Story", None)
+    );
+    assert_eq!(links[1].0, target_id.metadata_id);
+    assert_eq!(links[1].2.as_deref(), Some("movie12"));
+    assert_eq!(
+        (links[2].1.as_str(), links[2].2.as_deref()),
+        ("Second Local Movie", None)
+    );
+    assert_eq!(movie_count().await?, 4);
+
+    reset.reset(original_id.id).await?;
+    assert_eq!(video_links().await?, links);
+    assert_eq!(movie_count().await?, 4);
     Ok(())
 }
 

@@ -973,9 +973,7 @@ where
                 let show = api
                     .search_show_title::<L>(&key.title)
                     .await?
-                    .ok_or_else(|| {
-                        AppError::unprocessable(format!("no show matched '{}'", key.title))
-                    })?;
+                    .unwrap_or(MetadataLookup::Missing);
                 Ok((show, items))
             }
         });

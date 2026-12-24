@@ -6,6 +6,7 @@ use crate::{
     metadata::{
         MovieMetadataProvider, ShowMetadataProvider,
         metadata_api::{
+            MetadataLookup,
             asset_saver::AssetTasks,
             bucket::{BucketItem, BucketKey, bucket_items},
             merge::try_merge_chunks,
@@ -233,9 +234,7 @@ where
                 let movie = api
                     .search_movie_title(&key.title, key.year)
                     .await?
-                    .ok_or_else(|| {
-                        AppError::unprocessable(format!("no movie matched '{}'", key.title))
-                    })?;
+                    .unwrap_or(MetadataLookup::Missing);
                 Ok((movie, items))
             }
         });
@@ -248,13 +247,12 @@ where
 
         let mut assets = AssetTasks::new(self.api.http_client.clone());
         let mut tx = self.api.db.pool.begin_with(db::BEGIN_IMMEDIATE).await?;
-        for (lookup, items) in matches
-            .into_iter()
-            .zip(groups)
-            .filter(|(_, videos)| !videos.is_empty())
-        {
+        for (lookup, items) in matches.into_iter().zip(groups) {
+            let Some(first) = items.first() else {
+                continue;
+            };
             let local_id = api
-                .get_or_insert_lookup(lookup, &mut tx, &mut assets)
+                .get_or_insert_lookup(lookup, Some(first.title()), &mut tx, &mut assets)
                 .await?;
             for video in items {
                 let path = video.source.video.path().to_string_lossy();

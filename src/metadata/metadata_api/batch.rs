@@ -85,7 +85,7 @@ where
         } in movies.into_iter().filter_map(Result::ok)
         {
             let local_id = api
-                .get_or_insert_lookup(resolved, &mut tx, &mut self.assets)
+                .get_or_insert_lookup(resolved, None, &mut tx, &mut self.assets)
                 .await?;
             join_movie(local_id, &mut tx, state, ctx).await?;
         }

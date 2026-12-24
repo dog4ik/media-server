@@ -10,6 +10,7 @@ use crate::{
         ExternalIdMetadata, FetchParams, MovieMetadata, MovieMetadataProvider,
         metadata_api::{
             asset_saver::{AssetKind, AssetSaveTask, AssetTaskSource, AssetTasks},
+            fallback::movie_fallback_meta,
             roles::insert_roles,
         },
     },
@@ -154,16 +155,21 @@ where
     pub(super) async fn get_or_insert_lookup(
         &self,
         lookup: MetadataLookup<MovieMetadata>,
+        fallback_title: Option<&str>,
         tx: &mut DbTransaction,
         assets: &mut AssetTasks,
     ) -> anyhow::Result<LocalContentId> {
-        match lookup {
-            MetadataLookup::New { metadata } => {
-                Ok(self.insert_movie_metadata(metadata, tx, assets).await?)
+        let metadata = match lookup {
+            MetadataLookup::New { metadata } => metadata,
+            MetadataLookup::Local(local_content_id) => return Ok(local_content_id),
+            MetadataLookup::Missing => {
+                let Some(title) = fallback_title else {
+                    anyhow::bail!("Movie was not found");
+                };
+                movie_fallback_meta(title)
             }
-            MetadataLookup::Local(local_content_id) => Ok(local_content_id),
-            MetadataLookup::Missing => Err(anyhow::anyhow!("Movie was not found")),
-        }
+        };
+        Ok(self.insert_movie_metadata(metadata, tx, assets).await?)
     }
 
     pub async fn insert_movie_metadata(
@@ -184,14 +190,16 @@ where
         if let Some(cast) = metadata.cast {
             insert_roles(tx, metadata_id, cast, assets).await?;
         }
-        tx.insert_external_id(DbExternalId {
-            id: None,
-            external_provider: metadata.metadata_provider,
-            external_id: metadata.metadata_id,
-            metadata_id: Some(metadata_id),
-            is_prime: true.into(),
-        })
-        .await?;
+        if !metadata.metadata_provider.is_local() {
+            tx.insert_external_id(DbExternalId {
+                id: None,
+                external_provider: metadata.metadata_provider,
+                external_id: metadata.metadata_id,
+                metadata_id: Some(metadata_id),
+                is_prime: true.into(),
+            })
+            .await?;
+        }
         for ext_id in metadata.external_ids.iter().flatten() {
             tx.try_insert_external_id(DbExternalId {
                 external_provider: ext_id.provider,

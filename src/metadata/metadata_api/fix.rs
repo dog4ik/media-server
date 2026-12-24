@@ -187,7 +187,7 @@ where
         let mut assets = AssetTasks::new(self.api.http_client.clone());
         let saved = self
             .api
-            .get_or_insert_lookup(lookup, &mut tx, &mut assets)
+            .get_or_insert_lookup(lookup, None, &mut tx, &mut assets)
             .await?;
         for video_id in videos {
             sqlx::query!(
