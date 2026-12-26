@@ -4,15 +4,12 @@ use serde::Serialize;
 use torrent::{Info, OutputFile};
 
 use crate::{
-    api::{
-        api_data::{
-            local_movie::Movie,
-            local_show::{Episode, Show},
-        },
-        torrent::DownloadContentHint,
+    api::api_data::{
+        local_movie::Movie,
+        local_show::{Episode, Show},
     },
     db::Db,
-    library::{Media, is_format_supported},
+    library::{Media, is_format_supported, media::container::VideoContainer},
     metadata::{
         ParentMediaType,
         metadata_api::{
@@ -41,7 +38,7 @@ impl TorrentInfo {
         info: &Info,
         db: &'static Db,
         http_client: reqwest::Client,
-        content_type_hint: Option<DownloadContentHint>,
+        content_type_hint: Option<ParentMediaType>,
         providers_stack: &'static MetadataProvidersStack,
     ) -> Self {
         let all_files = info.output_files("");
@@ -163,9 +160,13 @@ fn group_files<T: Media>(
             path: path_components(path),
             priority: Priority::Disabled,
         };
-        match T::identify(path) {
-            Ok(ident) => identifiers.push(TorrentContentItem { ident, file }),
-            _ => other_files.push(file),
+        let is_video = path
+            .extension()
+            .is_some_and(|extension| VideoContainer::try_from(extension).is_ok());
+        if is_video && let Ok(ident) = T::identify(path) {
+            identifiers.push(TorrentContentItem { ident, file });
+        } else {
+            other_files.push(file);
         }
         offset += size;
     }
@@ -177,11 +178,9 @@ async fn resolve_torrent_files(
     db: &'static Db,
     http_client: reqwest::Client,
     files: &[OutputFile],
-    content_hint: Option<DownloadContentHint>,
+    content_hint: Option<ParentMediaType>,
 ) -> (Vec<ResolvedTorrentFile>, Option<TorrentContent>) {
-    let content_type = content_hint
-        .map(|v| v.content_type)
-        .unwrap_or_else(|| detect_media_type(files));
+    let content_type = content_hint.unwrap_or_else(|| detect_media_type(files));
     match content_type {
         ParentMediaType::Movie => {
             let (mut other_files, content) = group_files::<MovieIdentifier>(files);
@@ -210,6 +209,8 @@ async fn resolve_torrent_files(
         }
         ParentMediaType::Show => {
             let (mut other_files, content) = group_files::<ShowIdentifier>(files);
+            // Files to merge in other_files if metadata lookup fails.
+            let unresolved_files: Vec<_> = content.iter().map(|item| item.file.clone()).collect();
             let Some(title) = content.first().map(|v| v.ident.title()) else {
                 return (other_files, None);
             };
@@ -265,8 +266,43 @@ async fn resolve_torrent_files(
                     .collect();
                 (other_files, Some(TorrentContent::Show { show, seasons }))
             } else {
+                other_files.extend(unresolved_files);
                 (other_files, None)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    #[test]
+    fn group_files_keeps_non_video_files_out_of_episode_content() {
+        let folder = Path::new(
+            "www.UIndex.org    -    The Mentalist S04E03 2008 1080p NF WEB-DL DDP5 1 H 264-HHWEB",
+        );
+        let files = [
+            OutputFile::new(1_790_525_260, folder.join("The Mentalist S04E03 2008.mkv")),
+            OutputFile::new(868, folder.join("The Mentalist S04E03 2008.mkv.nfo")),
+            OutputFile::new(127, folder.join("Torrent Downloaded From UIndex.org.txt")),
+        ];
+
+        let (other_files, episodes) = group_files::<ShowIdentifier>(&files);
+
+        assert_eq!(episodes.len(), 1);
+        assert_eq!(episodes[0].file.file_idx, 0);
+        assert_eq!(episodes[0].ident.season, 4);
+        assert_eq!(episodes[0].ident.episode, 3);
+        let other_file_ranges: Vec<_> = other_files
+            .iter()
+            .map(|file| (file.file_idx, file.offset, file.size))
+            .collect();
+        assert_eq!(
+            other_file_ranges,
+            [(1, 1_790_525_260, 868), (2, 1_790_526_128, 127)]
+        );
     }
 }

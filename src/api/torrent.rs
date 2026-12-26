@@ -50,7 +50,8 @@ pub struct TorrentDownloadPayload {
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 pub struct ResolveMagnetLinkPayload {
     pub magnet_link: String,
-    pub hint: Option<DownloadContentHint>,
+    /// Content type
+    pub content_type: Option<ParentMediaType>,
 }
 
 impl<'de> Deserialize<'de> for InfoHash {
@@ -290,8 +291,15 @@ async fn parse_torrent_file(
     OptionalQuery(hint): OptionalQuery<DownloadContentHint>,
     MultipartTorrent { torrent_file, .. }: MultipartTorrent,
 ) -> crate::Result<Json<TorrentInfo>> {
-    let torrent_info =
-        TorrentInfo::new(&torrent_file.info, db, http_client, hint, providers_stack).await;
+    let content_type = hint.map(|hint| hint.content_type);
+    let torrent_info = TorrentInfo::new(
+        &torrent_file.info,
+        db,
+        http_client,
+        content_type,
+        providers_stack,
+    )
+    .await;
     Ok(Json(torrent_info))
 }
 
@@ -333,7 +341,6 @@ async fn open_torrent_file(
     path = "/torrent/resolve_magnet_link",
     params(
         ResolveMagnetLinkPayload,
-        ("content_type" = Option<ParentMediaType>, Query, description = "Content type"),
         ("metadata_provider" = Option<crate::metadata::MetadataProvider>, Query, description = "Metadata provider"),
         ("metadata_id" = Option<String>, Query, description = "Metadata id"),
     ),
@@ -357,8 +364,14 @@ async fn resolve_magnet_link(
     let magnet_link = MagnetLink::from_str(&payload.magnet_link)
         .map_err(|_| AppError::bad_request("Failed to parse magnet link"))?;
     let info = torrent_client.resolve_magnet_link(&magnet_link).await?;
-    let torrent_info =
-        TorrentInfo::new(&info, db, http_client, payload.hint, providers_stack).await;
+    let torrent_info = TorrentInfo::new(
+        &info,
+        db,
+        http_client,
+        payload.content_type,
+        providers_stack,
+    )
+    .await;
     Ok(Json(torrent_info))
 }
 
@@ -579,4 +592,25 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(set_files_priority))
         .routes(routes!(torrent_state))
         .routes(routes!(validate_torrent))
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{extract::FromRequestParts, http::Request};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn resolve_magnet_link_reads_movie_hint_from_query() {
+        let (mut parts, _) = Request::builder()
+            .uri("/api/torrent/resolve_magnet_link?magnet_link=magnet%3A%3Fxt%3Durn%253Abtih%253A0123456789012345678901234567890123456789&content_type=movie")
+            .body(())
+            .unwrap()
+            .into_parts();
+        let Query(payload) = Query::<ResolveMagnetLinkPayload>::from_request_parts(&mut parts, &())
+            .await
+            .unwrap();
+
+        assert!(matches!(payload.content_type, Some(ParentMediaType::Movie)));
+    }
 }
