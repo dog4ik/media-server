@@ -1,10 +1,8 @@
 use std::time::Duration;
 
 use anyhow::anyhow;
-use reqwest::{
-    Client, Method, Request, Url,
-    header::{ACCEPT_ENCODING, AUTHORIZATION, HeaderMap, HeaderValue},
-};
+use axum_extra::headers::{Authorization, HeaderMap, HeaderMapExt};
+use reqwest::{Client, Method, Request, Url};
 use serde::Deserialize;
 use time::OffsetDateTime;
 
@@ -91,16 +89,9 @@ impl TmdbApi {
         let (headers, base_url) = match api_key {
             Some(api_key) => {
                 tracing::info!("Using personal TMDB api token");
-                let headers = HeaderMap::from_iter([
-                    (
-                        ACCEPT_ENCODING,
-                        HeaderValue::from_str("compress").expect("ascii"),
-                    ),
-                    (
-                        AUTHORIZATION,
-                        HeaderValue::from_str(&format!("Bearer {api_key}")).expect("ascii"),
-                    ),
-                ]);
+                // Let reqwest negotiate gzip. TMDB had a bug where it served truncated uncompressed JSON.
+                let mut headers = HeaderMap::new();
+                headers.typed_insert(Authorization::bearer(&api_key)?);
                 (headers, Url::parse(Self::API_URL).expect("url to parse"))
             }
             None => provod_agent::client_config("tmdb")?,

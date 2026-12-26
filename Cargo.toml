@@ -106,7 +106,7 @@ axum-extra = { workspace = true, features = ["typed-header"] }
 time = { workspace = true, features = ["serde-human-readable"] }
 tracing = { workspace = true }
 uuid = { workspace = true, features = ["v4", "serde"] }
-reqwest = { workspace = true, features = ["json", "stream"] }
+reqwest = { workspace = true, features = ["json", "stream", "gzip"] }
 serde = { workspace = true, features = ["serde_derive"] }
 rand = { workspace = true }
 lru = { workspace = true }
