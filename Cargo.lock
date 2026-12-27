@@ -2750,7 +2750,7 @@ version = "0.1.0"
 
 [[package]]
 name = "media-server"
-version = "0.9.6"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "async-trait",
