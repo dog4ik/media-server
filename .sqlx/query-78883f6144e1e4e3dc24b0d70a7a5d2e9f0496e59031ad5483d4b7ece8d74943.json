@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "select videos.id, videos.path, movies.metadata_id\n         from movies\n         join videos on videos.metadata_id = movies.metadata_id\n         where movies.id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "videos",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "path",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "videos",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "name": "metadata_id",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "movies",
+            "name": "metadata_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "78883f6144e1e4e3dc24b0d70a7a5d2e9f0496e59031ad5483d4b7ece8d74943"
+}
