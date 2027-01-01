@@ -1,5 +1,6 @@
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
+    sync::Arc,
     time::Duration,
 };
 
@@ -45,17 +46,17 @@ impl SearchOptions {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct SearchClient {
-    socket: UdpSocket,
+    socket: Arc<UdpSocket>,
     fetch_client: reqwest::Client,
 }
 
 impl SearchClient {
-    pub async fn bind(fetch_client: reqwest::Client) -> anyhow::Result<Self> {
+    pub async fn bind(fetch_client: reqwest::Client) -> std::io::Result<Self> {
         let socket = UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)).await?;
         Ok(Self {
-            socket,
+            socket: Arc::new(socket),
             fetch_client,
         })
     }
